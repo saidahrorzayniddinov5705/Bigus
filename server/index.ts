@@ -3,15 +3,17 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { db, newId, now, json, tx, patientToApi, medToApi, newsToApi, videoToApi, DB_PATH, isRehearsal } from './db.ts';
+import { db, newId, now, json, tx, patientToApi, medToApi, videoToApi, pharmacyToApi, drugToApi, DB_PATH, DATA_DIR, isRehearsal, getSetting, setSetting } from './db.ts';
 import {
   hashSecret, verifySecret, identityHash, createSession, destroySession, destroySessionsFor,
   requirePatient, requireStaff, requireAdmin, MAX_ATTEMPTS, LOCK_MINUTES, cleanupSessions, audit,
 } from './auth.ts';
-import { aiConfigured, chat, healthTip } from './ai.ts';
+import { aiConfigured, aiStatus, chat, healthTip } from './ai.ts';
+import { patientContext, findMedicine } from './ai-context.ts';
 import { startTelegram, telegramConfigured, getBotUsername, linkCodeFor, notifyPatient } from './telegram.ts';
 import { pillsPerDay, dayIndexFor, takenOn, computeAdherence, computeAdherenceInRange, computeStreak, todaySummary, localDateStr } from '../src/lib/adherence.ts';
 import { SHOP_ITEMS, REWARD_LIMITS } from '../src/lib/shop.ts';
+import { normText as norm } from '../src/lib/search.ts';
 
 const app = express();
 app.disable('x-powered-by');
@@ -94,8 +96,50 @@ const getPatient = (id: string) => db.prepare('SELECT * FROM patients WHERE id =
 // =====================================================================
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
-app.get('/api/news', wrap(() =>
-  (db.prepare('SELECT * FROM news ORDER BY created_at DESC').all() as any[]).map(newsToApi)));
+// Uploaded pharmacy photos (admin uploads them, everyone may view them).
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', index: false, dotfiles: 'deny' }));
+app.use('/uploads', (_req, res) => { res.status(404).end(); });
+
+const yandexKey = () => getSetting('yandex_maps_key') || process.env.YANDEX_MAPS_KEY || '';
+app.get('/api/config', wrap(() => ({ yandexMapsKey: yandexKey() })));
+
+// ---- pharmacies (public: patients browse them on the map) ----
+const PHARMACY_LIST_SQL = `SELECT p.*, (SELECT COUNT(*) FROM pharmacy_drugs d WHERE d.pharmacy_id = p.id) AS drug_count,
+  (SELECT COUNT(*) FROM pharmacy_drugs d WHERE d.pharmacy_id = p.id AND d.in_stock = 1) AS in_stock_count FROM pharmacies p`;
+
+// The map list stays light (there can be a thousand pharmacies): no description / gallery.
+// ?full=1 (admin list) adds phone, source and dates; patients' map gets only what it draws.
+app.get('/api/pharmacies', wrap((req) => {
+  const full = req.query.full === '1';
+  return (db.prepare(`${PHARMACY_LIST_SQL} ORDER BY p.name COLLATE NOCASE`).all() as any[]).map(r => {
+    const { description, gallery, ...rest } = pharmacyToApi(r);
+    if (full) return rest;
+    return { id: rest.id, name: rest.name, address: rest.address, hours: rest.hours, is24h: rest.is24h,
+      lat: Math.round(rest.lat * 1e6) / 1e6, lng: Math.round(rest.lng * 1e6) / 1e6, photoUrl: rest.photoUrl, drugCount: rest.drugCount };
+  });
+}));
+
+// Which pharmacies have a medicine whose name contains the query.
+app.get('/api/pharmacies/search', wrap((req) => {
+  const q = norm(str(req.query.q, 100));
+  if (q.length < 2) return [];
+  const byPharmacy = new Map<string, any[]>();
+  for (const d of db.prepare('SELECT * FROM pharmacy_drugs ORDER BY in_stock DESC, price').all() as any[]) {
+    if (!norm(d.name).includes(q) && !norm(d.form).includes(q)) continue;
+    if (!byPharmacy.has(d.pharmacy_id)) byPharmacy.set(d.pharmacy_id, []);
+    byPharmacy.get(d.pharmacy_id)!.push(drugToApi(d));
+  }
+  return [...byPharmacy.entries()].map(([pharmacyId, drugs]) => ({ pharmacyId, drugs: drugs.slice(0, 20) }));
+}));
+
+app.get('/api/pharmacies/:id', wrap((req) => {
+  const p = db.prepare(`${PHARMACY_LIST_SQL} WHERE p.id = ?`).get(req.params.id) as any;
+  if (!p) throw new HttpError(404, 'not-found');
+  const drugs = (db.prepare('SELECT * FROM pharmacy_drugs WHERE pharmacy_id = ? ORDER BY name COLLATE NOCASE').all(p.id) as any[]).map(drugToApi);
+  return { ...pharmacyToApi(p), drugs };
+}));
 
 app.get('/api/videos', wrap(() =>
   (db.prepare('SELECT * FROM videos ORDER BY created_at DESC').all() as any[]).map(videoToApi)));
@@ -192,7 +236,9 @@ app.post('/api/doses', requirePatient, wrap((req) => {
     const pills = [...med.pillsTaken];
     while (pills.length < med.durationDays) pills.push(0);
     pills[idx] = current + 1;
-    const history = [...med.history, { dayIndex: idx, timestamp: now(), action: 'taken' }];
+    // How the patient confirmed it: the camera check, or the "confirm manually" button.
+    const method = req.body.method === 'camera' ? 'camera' : 'manual';
+    const history = [...med.history, { dayIndex: idx, timestamp: now(), action: 'taken', method }];
     db.prepare('UPDATE medications SET pills_taken = ?, history = ? WHERE id = ?').run(JSON.stringify(pills), JSON.stringify(history), medId);
 
     const reward = Math.round(50 / ppd);
@@ -217,24 +263,6 @@ app.post('/api/rewards/walk-gift', requirePatient, wrap((req) => {
 app.post('/api/rewards/walk-complete', requirePatient, wrap((req) => {
   const granted = tx(() => addReward(req.patient.id, 'walk-complete', REWARD_LIMITS.walkComplete, { count: 1 }));
   return { granted, rewardsToday: rewardsToday(req.patient.id), user: patientToApi(getPatient(req.patient.id)) };
-}));
-
-app.post('/api/news/:id/quiz', requirePatient, wrap((req) => {
-  return tx(() => {
-    const n = db.prepare('SELECT * FROM news WHERE id = ?').get(req.params.id) as any;
-    if (!n) throw new HttpError(404, 'not-found');
-    const p = getPatient(req.patient.id);
-    const done: string[] = json(p.completed_quizzes, []);
-    if (done.includes(n.id)) throw bad('already-done');
-    const quiz = cleanQuiz(json(n.quiz, []));
-    if (!quiz.length) throw bad('no-quiz');
-    const answers: any[] = Array.isArray(req.body.answers) ? req.body.answers : [];
-    const correct = quiz.filter((q, i) => answers[i] === q.correctOptionIndex).length;
-    const reward = correct * REWARD_LIMITS.newsQuizPerCorrect;
-    db.prepare('UPDATE patients SET completed_quizzes = ?, h_coins = h_coins + ?, xp = xp + ? WHERE id = ?')
-      .run(JSON.stringify([...done, n.id]), reward, correct * 10, p.id);
-    return { correct, total: quiz.length, reward, user: patientToApi(getPatient(p.id)) };
-  });
 }));
 
 app.post('/api/videos/:id/quiz', requirePatient, wrap((req) => {
@@ -293,6 +321,7 @@ function aiRateLimit(id: string) {
 }
 const medNamesOf = (id: string) => patientMeds(id).filter(m => m.status === 'active').map(m => m.customName);
 
+
 app.post('/api/ai/chat', requirePatient, wrap(async (req) => {
   const message = str(req.body.message, 4000);
   if (!message) throw bad('empty');
@@ -300,7 +329,7 @@ app.post('/api/ai/chat', requirePatient, wrap(async (req) => {
   aiRateLimit(req.patient.id);
   const history = (Array.isArray(req.body.history) ? req.body.history : [])
     .filter((h: any) => h && (h.role === 'user' || h.role === 'model') && typeof h.text === 'string');
-  return chat(history, message, LANGS.includes(req.body.language) ? req.body.language : 'uz', medNamesOf(req.patient.id));
+  return chat(history, message, LANGS.includes(req.body.language) ? req.body.language : 'uz', patientContext(req.patient.id), { find_medicine: (i: any) => findMedicine(i?.name) });
 }));
 
 app.post('/api/ai/tip', requirePatient, wrap(async (req) => {
@@ -375,7 +404,7 @@ A.get('/overview', wrap(() => {
     telegramLinked: patients.filter(p => p.telegramLinked).length,
     newReports: (db.prepare('SELECT COUNT(*) c FROM reports WHERE status = \'new\'').get() as any).c,
     pendingRedemptions: (db.prepare('SELECT COUNT(*) c FROM redemptions WHERE status = \'pending\'').get() as any).c,
-    totalNews: (db.prepare('SELECT COUNT(*) c FROM news').get() as any).c,
+    totalPharmacies: (db.prepare('SELECT COUNT(*) c FROM pharmacies').get() as any).c,
     totalVideos: (db.prepare('SELECT COUNT(*) c FROM videos').get() as any).c,
     atRisk: withData.filter(p => p.activeMeds > 0 && (p.adherenceRate as number) < 70)
       .sort((a, b) => (a.adherenceRate as number) - (b.adherenceRate as number)).slice(0, 10),
@@ -384,8 +413,23 @@ A.get('/overview', wrap(() => {
         WHERE r.status = 'new' ORDER BY CASE r.severity WHEN 'severe' THEN 0 WHEN 'moderate' THEN 1 ELSE 2 END, r.created_at DESC LIMIT 10`).all(),
     recentPatients: patients.sort((a, b) => b.createdAt - a.createdAt).slice(0, 5),
     trend: adherenceTrend(14),
+    verification: doseVerification(14),
   };
 }));
+
+// How doses were confirmed in the last `days` days: camera check vs "confirm manually".
+// Doses recorded before this was tracked carry no method and are left out.
+function doseVerification(days: number) {
+  const since = now() - days * 86400_000;
+  let camera = 0, manual = 0;
+  for (const r of db.prepare('SELECT history FROM medications').all() as any[]) {
+    for (const h of json<any[]>(r.history, [])) {
+      if (h?.action !== 'taken' || !(h.timestamp >= since)) continue;
+      if (h.method === 'camera') camera++; else if (h.method === 'manual') manual++;
+    }
+  }
+  return { days, camera, manual, rate: camera + manual ? Math.round(camera / (camera + manual) * 100) : null };
+}
 
 // Clinic-wide adherence for each of the last `days` days (doses taken /
 // doses due across all active courses). Days with nothing due are null.
@@ -541,7 +585,7 @@ A.get('/reports', wrap((req) => {
 
 A.get('/redemptions', wrap((req) => {
   const status = req.query.status === 'all' ? null : 'pending';
-  return db.prepare(`SELECT r.id, r.patient_id AS patientId, r.item_name_key AS itemNameKey, r.price, r.status,
+  return db.prepare(`SELECT r.id, r.patient_id AS patientId, r.item_id AS itemId, r.item_name_key AS itemNameKey, r.price, r.status,
       r.created_at AS createdAt, r.fulfilled_at AS fulfilledAt,
       p.last_name || ' ' || p.first_name || ' ' || p.father_name AS patientName, p.telegram_username AS telegramUsername
     FROM redemptions r JOIN patients p ON p.id = r.patient_id
@@ -559,32 +603,7 @@ A.post('/reports/:id/review', wrap((req) => {
   return { ok: true };
 }));
 
-// ---- news / videos ----
-function readNews(body: any) {
-  const title = i18nObj(body.title, 300), content = i18nObj(body.content, 20000);
-  if (!title.uz || !content.uz) throw bad('uz-required');
-  for (const l of LANGS) { title[l] ||= title.uz; content[l] ||= content.uz; }
-  const imageUrl = str(body.imageUrl, 1000);
-  if (imageUrl && !/^https:\/\//i.test(imageUrl)) throw bad('bad-image-url');
-  const category = ['general', 'article', 'announcement'].includes(body.category) ? body.category : 'general';
-  return { title, content, imageUrl, category, quiz: cleanQuiz(body.quiz) };
-}
-A.post('/news', wrap((req) => {
-  const n = readNews(req.body); const id = newId();
-  db.prepare('INSERT INTO news(id, title, content, image_url, category, quiz, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, JSON.stringify(n.title), JSON.stringify(n.content), n.imageUrl, n.category, JSON.stringify(n.quiz), now(), now());
-  audit(req.staff, 'add-news', n.title.uz);
-  return { news: newsToApi(db.prepare('SELECT * FROM news WHERE id = ?').get(id)) };
-}));
-A.put('/news/:id', wrap((req) => {
-  const n = readNews(req.body);
-  const r = db.prepare('UPDATE news SET title = ?, content = ?, image_url = ?, category = ?, quiz = ?, updated_at = ? WHERE id = ?')
-    .run(JSON.stringify(n.title), JSON.stringify(n.content), n.imageUrl, n.category, JSON.stringify(n.quiz), now(), req.params.id);
-  if (!r.changes) throw new HttpError(404, 'not-found');
-  audit(req.staff, 'edit-news', n.title.uz);
-  return { ok: true };
-}));
-A.delete('/news/:id', wrap((req) => { db.prepare('DELETE FROM news WHERE id = ?').run(req.params.id); audit(req.staff, 'delete-news', req.params.id); return { ok: true }; }));
+// ---- videos ----
 
 function readVideo(body: any) {
   const title = i18nObj(body.title, 300), description = i18nObj(body.description, 3000);
@@ -611,6 +630,139 @@ A.put('/videos/:id', wrap((req) => {
   return { ok: true };
 }));
 A.delete('/videos/:id', wrap((req) => { db.prepare('DELETE FROM videos WHERE id = ?').run(req.params.id); audit(req.staff, 'delete-video', req.params.id); return { ok: true }; }));
+
+// ---- pharmacies ----
+const isPhotoUrl = (v: string) => /^\/uploads\/[a-f0-9-]{36}\.(jpg|png|webp)$/.test(v) || /^\/demo\/pharmacies\/p\d+\.jpg$/.test(v) || /^https:\/\/\S+$/i.test(v);
+function removeUpload(url: string) {
+  const m = /^\/uploads\/([a-f0-9-]{36}\.(?:jpg|png|webp))$/.exec(url || '');
+  if (!m) return;
+  if ((db.prepare('SELECT COUNT(*) c FROM pharmacies WHERE photo_url = ? OR gallery LIKE ?').get(url, `%${m[1]}%`) as any).c) return; // still used
+  fs.rm(path.join(UPLOAD_DIR, m[1]), { force: true }, () => {});
+}
+function readPharmacy(body: any) {
+  const name = str(body.name, 150);
+  if (!name) throw bad('name-required');
+  const lat = Number(body.lat), lng = Number(body.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) throw bad('bad-location');
+  const photoUrl = str(body.photoUrl, 1000);
+  if (photoUrl && !isPhotoUrl(photoUrl)) throw bad('bad-image-url');
+  const gallery = (Array.isArray(body.gallery) ? body.gallery : []).map((u: any) => str(u, 1000)).filter(Boolean).slice(0, 12);
+  if (gallery.some((u: string) => !isPhotoUrl(u))) throw bad('bad-image-url');
+  return {
+    name, lat, lng, photoUrl, gallery: JSON.stringify(gallery),
+    address: str(body.address, 300), phone: str(body.phone, 120), hours: str(body.hours, 150),
+    is24h: body.is24h ? 1 : 0, description: str(body.description, 2000),
+  };
+}
+const getPharmacy = (id: string) => db.prepare('SELECT * FROM pharmacies WHERE id = ?').get(id) as any;
+
+A.post('/pharmacies', wrap((req) => {
+  const p = readPharmacy(req.body); const id = newId();
+  db.prepare('INSERT INTO pharmacies(id, name, address, phone, hours, is_24h, description, lat, lng, photo_url, gallery, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, p.name, p.address, p.phone, p.hours, p.is24h, p.description, p.lat, p.lng, p.photoUrl, p.gallery, now(), now());
+  audit(req.staff, 'add-pharmacy', p.name);
+  return { id };
+}));
+A.put('/pharmacies/:id', wrap((req) => {
+  const old = getPharmacy(req.params.id);
+  if (!old) throw new HttpError(404, 'not-found');
+  const p = readPharmacy(req.body);
+  db.prepare('UPDATE pharmacies SET name = ?, address = ?, phone = ?, hours = ?, is_24h = ?, description = ?, lat = ?, lng = ?, photo_url = ?, gallery = ?, updated_at = ? WHERE id = ?')
+    .run(p.name, p.address, p.phone, p.hours, p.is24h, p.description, p.lat, p.lng, p.photoUrl, p.gallery, now(), old.id);
+  const kept = new Set([p.photoUrl, ...json<string[]>(p.gallery, [])]);
+  for (const u of [old.photo_url, ...json<string[]>(old.gallery, [])]) if (u && !kept.has(u)) removeUpload(u);
+  audit(req.staff, 'edit-pharmacy', p.name);
+  return { ok: true };
+}));
+A.delete('/pharmacies/:id', wrap((req) => {
+  const old = getPharmacy(req.params.id);
+  if (!old) throw new HttpError(404, 'not-found');
+  db.prepare('DELETE FROM pharmacies WHERE id = ?').run(old.id);
+  for (const u of [old.photo_url, ...json<string[]>(old.gallery, [])]) removeUpload(u);
+  audit(req.staff, 'delete-pharmacy', old.name);
+  return { ok: true };
+}));
+
+function readDrug(body: any) {
+  const name = str(body.name, 150);
+  if (!name) throw bad('name-required');
+  let price: number | null = null;
+  if (body.price !== null && body.price !== undefined && String(body.price).trim() !== '') {
+    price = Math.round(Number(String(body.price).replace(/[\s,]/g, '')));
+    if (!Number.isFinite(price) || price < 0 || price > 100_000_000) throw bad('bad-price');
+  }
+  return { name, form: str(body.form, 150), price, inStock: body.inStock === false ? 0 : 1 };
+}
+const touchPharmacy = (id: string) => db.prepare('UPDATE pharmacies SET updated_at = ? WHERE id = ?').run(now(), id);
+
+A.post('/pharmacies/:id/drugs', wrap((req) => {
+  const ph = getPharmacy(req.params.id);
+  if (!ph) throw new HttpError(404, 'not-found');
+  const d = readDrug(req.body); const id = newId();
+  db.prepare('INSERT INTO pharmacy_drugs(id, pharmacy_id, name, form, price, in_stock, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(id, ph.id, d.name, d.form, d.price, d.inStock, now());
+  touchPharmacy(ph.id);
+  return { drug: drugToApi(db.prepare('SELECT * FROM pharmacy_drugs WHERE id = ?').get(id)) };
+}));
+// Many medicines at once, pasted from Excel: one per line, "Name <tab or ;> form <tab or ;> price".
+A.post('/pharmacies/:id/drugs/bulk', wrap((req) => {
+  const ph = getPharmacy(req.params.id);
+  if (!ph) throw new HttpError(404, 'not-found');
+  const lines = String(req.body.text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 2000);
+  const ins = db.prepare('INSERT INTO pharmacy_drugs(id, pharmacy_id, name, form, price, in_stock, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?)');
+  let added = 0; const skipped: string[] = [];
+  tx(() => {
+    for (const line of lines) {
+      const parts = line.split(/\t|;/).map(x => x.trim());
+      const name = parts[0]?.slice(0, 150);
+      const priceRaw = (parts[2] ?? '').replace(/[\s,]/g, '').replace(/so'?m|сум|sum/gi, '');
+      const price = priceRaw === '' ? null : Math.round(Number(priceRaw));
+      if (!name || (price !== null && (!Number.isFinite(price) || price < 0))) { skipped.push(line.slice(0, 80)); continue; }
+      ins.run(newId(), ph.id, name, (parts[1] || '').slice(0, 150), price, now());
+      added++;
+    }
+  });
+  if (added) { touchPharmacy(ph.id); audit(req.staff, 'import-drugs', `${ph.name}: ${added} ta`); }
+  return { added, skipped };
+}));
+A.put('/pharmacies/:id/drugs/:drugId', wrap((req) => {
+  const d = readDrug(req.body);
+  const r = db.prepare('UPDATE pharmacy_drugs SET name = ?, form = ?, price = ?, in_stock = ?, updated_at = ? WHERE id = ? AND pharmacy_id = ?')
+    .run(d.name, d.form, d.price, d.inStock, now(), req.params.drugId, req.params.id);
+  if (!r.changes) throw new HttpError(404, 'not-found');
+  touchPharmacy(req.params.id);
+  return { drug: drugToApi(db.prepare('SELECT * FROM pharmacy_drugs WHERE id = ?').get(req.params.drugId)) };
+}));
+A.delete('/pharmacies/:id/drugs/:drugId', wrap((req) => {
+  db.prepare('DELETE FROM pharmacy_drugs WHERE id = ? AND pharmacy_id = ?').run(req.params.drugId, req.params.id);
+  touchPharmacy(req.params.id);
+  return { ok: true };
+}));
+
+// Photo upload: the browser shrinks the picture first, so it stays well under 1 MB
+// (nginx rejects bigger bodies by default).
+const IMAGE_TYPES: Record<string, { ext: string; magic: (b: Buffer) => boolean }> = {
+  'image/jpeg': { ext: 'jpg', magic: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  'image/png': { ext: 'png', magic: b => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  'image/webp': { ext: 'webp', magic: b => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' },
+};
+A.post('/upload', express.raw({ type: Object.keys(IMAGE_TYPES), limit: '3mb' }), wrap((req) => {
+  const t = IMAGE_TYPES[String(req.headers['content-type'] || '').split(';')[0].trim()];
+  const buf = req.body;
+  if (!t || !Buffer.isBuffer(buf) || buf.length < 100 || !t.magic(buf)) throw bad('bad-image');
+  const file = `${crypto.randomUUID()}.${t.ext}`;
+  fs.writeFileSync(path.join(UPLOAD_DIR, file), buf);
+  return { url: `/uploads/${file}` };
+}));
+
+// ---- map key (admin only) ----
+A.put('/settings/yandex-key', requireAdmin, wrap((req) => {
+  const key = str(req.body.key, 100);
+  if (key && !/^[A-Za-z0-9-]{8,100}$/.test(key)) throw bad('bad-key');
+  setSetting('yandex_maps_key', key);
+  audit(req.staff, 'yandex-key', key ? 'kiritildi' : "o'chirildi");
+  return { ok: true };
+}));
 
 // ---- export (Excel-friendly CSV) ----
 A.get('/export/patients.csv', (req, res) => {
@@ -658,8 +810,10 @@ A.get('/audit', requireAdmin, wrap(() =>
 
 A.get('/system', wrap(() => ({
   ai: aiConfigured,
+  aiError: aiStatus.lastError && aiStatus.lastError.at > aiStatus.lastOkAt ? aiStatus.lastError : null,
   telegram: telegramConfigured,
   telegramBot: getBotUsername(),
+  yandexKey: !!yandexKey(),
   dbSizeKb: Math.round(fs.statSync(DB_PATH).size / 1024),
 })));
 
@@ -669,8 +823,14 @@ app.use('/api', (_req, res) => res.status(404).json({ error: 'not-found' }));
 // ---------- serve the built React app (npm run build) ----------
 const DIST = path.join(import.meta.dirname, '..', 'dist');
 if (fs.existsSync(DIST)) {
-  app.use(express.static(DIST, { index: 'index.html', maxAge: '1h' }));
-  app.get('*', (_req, res) => res.sendFile(path.join(DIST, 'index.html')));
+  // index.html must never be cached: after an update it names new file versions. The files
+  // in /assets have a content hash in their name, so they can be cached for a long time.
+  app.use(express.static(DIST, {
+    index: 'index.html',
+    setHeaders: (res, file) => res.setHeader('Cache-Control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache'),
+  }));
+  app.use('/assets', (_req, res) => { res.status(404).end(); }); // an old file name: a clear 404, not the page
+  app.get('*', (_req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.sendFile(path.join(DIST, 'index.html')); });
 }
 
 // ---------- first start: create the first admin account ----------

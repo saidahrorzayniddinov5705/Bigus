@@ -11,3 +11,6 @@ server/data/
 server/.env
 server/data-demo/
 backups/
+
+# local database backups (patient data)
+backup-*.db*

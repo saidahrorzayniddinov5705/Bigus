@@ -53,6 +53,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
+  failed?: boolean;   // an error notice, not a real answer — never sent back to the AI
 }
 
 export interface NewsPost {

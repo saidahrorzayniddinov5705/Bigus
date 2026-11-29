@@ -37,7 +37,12 @@ export const ERRORS: Record<string, string> = {
   'bad-duration': "Kurs davomiyligi 1 dan 365 kungacha bo'lishi kerak.",
   'times-mismatch': "Qabul vaqtlari soni chastotaga mos emas.",
   'bad-date': "Sana noto'g'ri.",
-  'uz-required': "O'zbekcha sarlavha (va yangilik uchun matn) majburiy.",
+  'uz-required': "O'zbekcha sarlavha majburiy.",
+  'bad-location': "Xaritadan aptekaning joyini belgilang.",
+  'bad-price': "Narx noto'g'ri — faqat raqam yozing (masalan: 12500).",
+  'bad-image': "Rasm yuklanmadi. JPG, PNG yoki WEBP rasm tanlang.",
+  'bad-key': "Kalit noto'g'ri ko'rinishda.",
+  'not-found': "Topilmadi — sahifani yangilang.",
   'bad-video-url': "YouTube havolasi noto'g'ri (masalan: https://www.youtube.com/watch?v=...).",
   'bad-image-url': "Rasm havolasi https:// bilan boshlanishi kerak.",
   'weak-password': "Parol kamida 8 belgidan iborat bo'lishi kerak.",
@@ -101,7 +106,7 @@ export function Stat({ label, value, icon, tone = 'cyan', onClick }: { label: st
   return (
     <button onClick={onClick} disabled={!onClick} className="admin-glass-panel rounded-3xl p-5 text-left w-full enabled:hover:border-cyan-500/40 transition-colors">
       <div className={cn('w-11 h-11 rounded-2xl flex items-center justify-center mb-4', tones[tone])}>{icon}</div>
-      <p className="text-zinc-400 text-xs font-bold uppercase tracking-wider">{label}</p>
+      <p className="text-zinc-400 text-[10px] sm:text-xs font-bold uppercase tracking-wide sm:tracking-wider [overflow-wrap:anywhere]">{label}</p>
       <p className="text-2xl md:text-3xl font-black text-white mt-1">{value}</p>
     </button>
   );

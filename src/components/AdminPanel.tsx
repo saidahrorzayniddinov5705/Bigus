@@ -2,7 +2,7 @@
 // login session — the old version trusted a localStorage flag and a password
 // written in the page's own source code.
 import React, { useEffect, useState } from 'react';
-import { LogOut, Activity, Users, Inbox as InboxIcon, Newspaper, Video, Settings as SettingsIcon, Search } from 'lucide-react';
+import { LogOut, Activity, Users, Inbox as InboxIcon, MapPin, Video, Settings as SettingsIcon, Search } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { api, poll } from '../lib/api';
@@ -11,28 +11,29 @@ import Overview from './admin/Overview';
 import { PatientList, PatientDetail } from './admin/Patients';
 import Inbox from './admin/Inbox';
 import ContentManager from './admin/Content';
+import PharmaciesManager from './admin/Pharmacies';
 import Settings from './admin/Settings';
 import { cn } from '../lib/utils';
 
-type Tab = 'overview' | 'patients' | 'inbox' | 'news' | 'videos' | 'settings';
+type Tab = 'overview' | 'patients' | 'inbox' | 'pharmacies' | 'videos' | 'settings';
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: 'overview', label: 'Umumiy', icon: Activity },
   { id: 'patients', label: 'Bemorlar', icon: Users },
   { id: 'inbox', label: 'Xabarlar', icon: InboxIcon },
-  { id: 'news', label: 'Yangiliklar', icon: Newspaper },
+  { id: 'pharmacies', label: 'Aptekalar', icon: MapPin },
   { id: 'videos', label: 'Video darslar', icon: Video },
   { id: 'settings', label: 'Sozlamalar', icon: SettingsIcon },
 ];
 const TITLES: Record<Tab, string> = {
   overview: 'Umumiy statistika', patients: 'Bemorlar', inbox: "Xabarlar va so'rovlar",
-  news: 'Yangiliklar', videos: 'Video darslar', settings: 'Sozlamalar',
+  pharmacies: 'Aptekalar va dorilar', videos: 'Video darslar', settings: 'Sozlamalar',
 };
 
 export default function AdminPanel() {
   const { staff, logoutStaff } = useAuth();
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>(() => {
-    try { return (sessionStorage.getItem('bigus_admin_tab') as Tab) || 'overview'; } catch { return 'overview'; }
+    try { const v = sessionStorage.getItem('bigus_admin_tab') as Tab; return v && TITLES[v] ? v : 'overview'; } catch { return 'overview'; }
   });
   const [patientId, setPatientId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -111,7 +112,7 @@ export default function AdminPanel() {
             ? <PatientDetail id={patientId} onBack={() => setPatientId(null)} onDeleted={() => setPatientId(null)} />
             : <PatientList openPatient={openPatient} search={search} />)}
           {tab === 'inbox' && <Inbox openPatient={openPatient} />}
-          {tab === 'news' && <ContentManager kind="news" />}
+          {tab === 'pharmacies' && <PharmaciesManager />}
           {tab === 'videos' && <ContentManager kind="videos" />}
           {tab === 'settings' && <Settings staff={staff} />}
         </main>

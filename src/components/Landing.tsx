@@ -5,7 +5,7 @@
  */
 import React from 'react';
 import { motion } from 'motion/react';
-import { BellRing, ScanFace, Coins, Stethoscope, ShieldCheck, ArrowRight, LineChart } from 'lucide-react';
+import { BellRing, ScanFace, Coins, Stethoscope, ShieldCheck, ArrowRight, LineChart, BrainCircuit, MapPin } from 'lucide-react';
 import { Logo } from './Logo';
 
 export default function Landing({ t, onLogin }: { t: any, onLogin: () => void }) {
@@ -13,6 +13,8 @@ export default function Landing({ t, onLogin }: { t: any, onLogin: () => void })
     { icon: BellRing, title: t('featRemindTitle'), text: t('featRemindText'), tone: 'text-blue-600 bg-blue-500/10 dark:text-blue-400' },
     { icon: ScanFace, title: t('featCameraTitle'), text: t('featCameraText'), tone: 'text-cyan-600 bg-cyan-500/10 dark:text-cyan-400' },
     { icon: Stethoscope, title: t('featDoctorTitle'), text: t('featDoctorText'), tone: 'text-rose-600 bg-rose-500/10 dark:text-rose-400' },
+    { icon: BrainCircuit, title: t('featAiTitle'), text: t('featAiText'), tone: 'text-violet-600 bg-violet-500/10 dark:text-violet-400' },
+    { icon: MapPin, title: t('featPharmTitle'), text: t('featPharmText'), tone: 'text-emerald-600 bg-emerald-500/10 dark:text-emerald-400' },
     { icon: Coins, title: t('featRewardTitle'), text: t('featRewardText'), tone: 'text-amber-600 bg-amber-500/10 dark:text-amber-400' },
   ];
 

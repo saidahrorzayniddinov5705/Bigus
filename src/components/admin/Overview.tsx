@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Users, Activity, HeartPulse, Send, MessageSquareWarning, Gift, Newspaper, Video, AlertTriangle } from 'lucide-react';
+import { Users, Activity, HeartPulse, Send, MessageSquareWarning, Gift, MapPin, Video, AlertTriangle, ScanFace } from 'lucide-react';
 import { api, poll } from '../../lib/api';
 import { Card, Stat, Empty, SEVERITY, rateColor, relTime, fmtDate } from './ui';
 import { cn } from '../../lib/utils';
@@ -75,11 +75,32 @@ export default function Overview({ openPatient, goTo }: { openPatient: (id: stri
         <Stat label="Telegram ulangan" value={data.telegramLinked} icon={<Send className="w-5 h-5" />} tone="purple" />
         <Stat label="Yangi xabarlar" value={data.newReports} icon={<MessageSquareWarning className="w-5 h-5" />} tone={data.newReports ? 'red' : 'cyan'} onClick={() => goTo('inbox')} />
         <Stat label="Do'kon so'rovlari" value={data.pendingRedemptions} icon={<Gift className="w-5 h-5" />} tone="amber" onClick={() => goTo('inbox')} />
-        <Stat label="Yangiliklar" value={data.totalNews} icon={<Newspaper className="w-5 h-5" />} onClick={() => goTo('news')} />
+        <Stat label="Aptekalar" value={data.totalPharmacies} icon={<MapPin className="w-5 h-5" />} onClick={() => goTo('pharmacies')} />
         <Stat label="Video darslar" value={data.totalVideos} icon={<Video className="w-5 h-5" />} onClick={() => goTo('videos')} />
       </div>
 
       {data.trend && <TrendCard trend={data.trend} />}
+
+      {data.verification && (
+        <Card>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-lg font-black text-white flex items-center gap-2"><ScanFace className="w-5 h-5 text-emerald-400" /> Dori ichish tasdig'i — {data.verification.days} kun</h3>
+              <p className="text-xs text-zinc-500 mt-1">Bemor dorini kamera oldida ko'rsatib, og'ziga solib yutganini telefon tekshirgan dozalar va «qo'lda tasdiqlash» tugmasi bilan belgilangan dozalar.</p>
+            </div>
+            <div className="flex gap-6 shrink-0">
+              <div><p className="text-[11px] text-zinc-500 font-bold uppercase">📷 Kamera</p><p className="text-2xl font-black text-emerald-400">{data.verification.camera}</p></div>
+              <div><p className="text-[11px] text-zinc-500 font-bold uppercase">✋ Qo'lda</p><p className="text-2xl font-black text-amber-400">{data.verification.manual}</p></div>
+              <div><p className="text-[11px] text-zinc-500 font-bold uppercase">Ulushi</p><p className={cn('text-2xl font-black', rateColor(data.verification.rate))}>{data.verification.rate === null ? '—' : `${data.verification.rate}%`}</p></div>
+            </div>
+          </div>
+          {data.verification.camera + data.verification.manual > 0 ? (
+            <div className="mt-4 h-2.5 rounded-full bg-amber-400/30 overflow-hidden">
+              <div className="h-full bg-emerald-400 rounded-full" style={{ width: `${data.verification.rate}%` }} />
+            </div>
+          ) : <p className="mt-4 text-sm text-zinc-500">Hali tasdiqlash usuli yozilgan doza yo'q — yangi dozalardan boshlab hisoblanadi.</p>}
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         <Card>

@@ -135,7 +135,7 @@ export default function ContentManager({ kind }: { kind: 'news' | 'videos' }) {
                 <h4 className="font-black text-white break-words">{it.title?.uz}</h4>
                 <p className="text-sm text-zinc-400 line-clamp-2 mt-1 break-words">{kind === 'news' ? it.content?.uz : it.description?.uz}</p>
                 <p className="text-[11px] text-zinc-500 mt-3">{fmtDate(it.createdAt)} · test: {it.quiz?.length || 0} savol</p>
-                <div className="flex gap-2 mt-4">
+                <div className="flex gap-2 mt-auto pt-4">
                   <Btn variant="ghost" className="flex-1" onClick={() => setEditing({ item: it })}><Pencil className="w-4 h-4" /> Tahrirlash</Btn>
                   <Btn variant="danger" onClick={() => del(it)} aria-label="O'chirish"><Trash2 className="w-4 h-4" /></Btn>
                 </div>

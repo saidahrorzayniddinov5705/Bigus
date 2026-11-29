@@ -6,6 +6,7 @@
 import React, { useEffect, Suspense, lazy } from 'react';
 import Lenis from 'lenis';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { lazyWithReload } from './lib/utils';
 import Dashboard from './components/Dashboard';
 import AdminLogin from './components/AdminLogin';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -14,7 +15,7 @@ import { LoadingSpinner } from './components/LoadingSpinner';
 
 // Patients (the vast majority of visits) never load the doctor/admin panel,
 // so keep it out of their initial bundle.
-const AdminPanel = lazy(() => import('./components/AdminPanel'));
+const AdminPanel = lazyWithReload(() => import('./components/AdminPanel'));
 
 // Admin pages need a real staff session (checked again by the server on every request).
 function PrivateRoute({ children }: { children: React.ReactNode }) {

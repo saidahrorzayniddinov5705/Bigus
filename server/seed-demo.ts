@@ -1,7 +1,7 @@
 /**
  * Builds a separate DEMO database (server/data-demo/bigus.db) for showing
  * BIGUS at presentations: demo patients with ~3 weeks of dose history,
- * messages to the doctor, shop orders, news and video lessons.
+ * messages to the doctor, shop orders, pharmacies and video lessons.
  *
  * The real database (server/data/bigus.db) is never touched.
  *
@@ -51,102 +51,46 @@ db.prepare("INSERT INTO staff(id, email, name, password_hash, role, created_at) 
 // ---------------- content ----------------
 const quiz = (q: string, opts: string[], correct: number) => ({ question: L(q, q, q), options: opts.map(o => L(o, o, o)), correctOptionIndex: correct });
 
-const news = [
-  {
-    category: 'article',
-    img: 'https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&q=80&w=1200',
-    title: L("Dorini ichishni unutdingizmi? Nima qilish kerak", "Забыли принять лекарство? Что делать", "Missed a dose? Here's what to do"),
-    content: L(
-`Dorini vaqtida ichishni unutib qo'yish — eng ko'p uchraydigan holat. Muhimi, vahimaga tushmaslik va to'g'ri harakat qilish.
-
-1. Esingizga tushishi bilan dori qo'llanmasini (instruksiyani) yoki shifokoringiz ko'rsatmasini tekshiring. Ko'p dorilar uchun keyingi doza vaqti uzoq bo'lsa, o'tkazib yuborilgan dozani hozir ichish mumkin.
-
-2. Agar keyingi doza vaqti yaqin bo'lsa, o'tkazib yuborilganini tashlab, odatdagi jadvalni davom ettiring.
-
-3. Hech qachon ikki dozani birdaniga ichmang — bu nojo'ya ta'sirlar xavfini oshiradi.
-
-4. Tez-tez unutayotgan bo'lsangiz, shifokoringizga ayting: ichish vaqtini kundalik odatingizga (nonushta, uyqu) moslashtirish mumkin.
-
-BIGUS eslatmalari va Telegram xabarlari dozani o'tkazib yubormaslikka yordam beradi.`,
-`Пропуск приёма — частая ситуация. Главное — не паниковать и действовать правильно.
-
-1. Как только вспомнили, проверьте инструкцию к препарату или указания врача. Для многих лекарств, если до следующего приёма далеко, пропущенную дозу можно принять сейчас.
-
-2. Если следующий приём скоро, пропустите забытую дозу и продолжайте по обычному графику.
-
-3. Никогда не принимайте двойную дозу — это повышает риск побочных эффектов.
-
-4. Если забываете часто, скажите врачу: время приёма можно привязать к ежедневной привычке.`,
-`Missing a dose happens to everyone. The key is not to panic and to act correctly.
-
-1. As soon as you remember, check the medicine leaflet or your doctor's instructions. For many medicines, if the next dose isn't due soon, you can take the missed one now.
-
-2. If your next dose is close, skip the missed one and continue your usual schedule.
-
-3. Never take a double dose — it raises the risk of side effects.
-
-4. If you forget often, tell your doctor: the timing can be tied to a daily habit.`),
-    quiz: [
-      quiz("Keyingi doza vaqti yaqin bo'lsa, o'tkazib yuborilgan dozani nima qilish kerak?", ["Ikki dozani birdan ichish", "O'tkazib yuborib, jadvalni davom ettirish", "Dorini butunlay to'xtatish"], 1),
-      quiz("Ikki dozani birdaniga ichish mumkinmi?", ["Ha, xavfsiz", "Yo'q, nojo'ya ta'sir xavfi oshadi", "Faqat kechqurun"], 1),
-    ],
-  },
-  {
-    category: 'news',
-    img: 'https://images.unsplash.com/photo-1615486511484-92e172cc4fe0?auto=format&fit=crop&q=80&w=1200',
-    title: L("Qon bosimini uyda to'g'ri o'lchash: 6 qoida", "Как правильно измерять давление дома: 6 правил", "Measuring blood pressure at home: 6 rules"),
-    content: L(
-`Uyda o'lchangan qon bosimi shifokorga davolash samarasini baholashda katta yordam beradi — lekin faqat to'g'ri o'lchansa.
-
-1. O'lchashdan 30 daqiqa oldin choy, qahva ichmang, chekmang va jismoniy mashq qilmang.
-2. O'lchashdan oldin 5 daqiqa tinch o'tiring.
-3. Orqangiz suyanchiqqa tiralgan, oyoqlaringiz polda bo'lsin, oyoqlarni chalishtirmang.
-4. Qo'l stolda, manjeta yurak balandligida va yalang'och qo'lga taqilgan bo'lsin.
-5. O'lchash vaqtida gapirmang.
-6. 1–2 daqiqa oraliq bilan 2–3 marta o'lchab, natijalarni yozib boring.
-
-Natijalaringizni shifokor qabuliga olib boring yoki BIGUS orqali shifokoringizga yozing.`,
-`Домашние измерения давления помогают врачу оценить лечение — но только если они сделаны правильно.
-
-1. За 30 минут не пейте чай и кофе, не курите и не занимайтесь спортом.
-2. Перед измерением 5 минут посидите спокойно.
-3. Спина опирается на спинку стула, ноги на полу, не скрещены.
-4. Рука на столе, манжета на уровне сердца на голой руке.
-5. Не разговаривайте во время измерения.
-6. Измерьте 2–3 раза с перерывом 1–2 минуты и записывайте результаты.`,
-`Home readings help your doctor judge your treatment — but only when they're taken correctly.
-
-1. No tea, coffee, smoking or exercise for 30 minutes before.
-2. Sit quietly for 5 minutes first.
-3. Back supported, feet flat on the floor, legs uncrossed.
-4. Arm resting on a table, cuff on bare skin at heart level.
-5. Don't talk during the measurement.
-6. Take 2–3 readings 1–2 minutes apart and write them down.`),
-    quiz: [
-      quiz("O'lchashdan oldin necha daqiqa tinch o'tirish kerak?", ["1 daqiqa", "5 daqiqa", "Shart emas"], 1),
-      quiz("Manjeta qayerda bo'lishi kerak?", ["Yurak balandligida", "Bilakda pastda", "Kiyim ustida"], 0),
-    ],
-  },
-  {
-    category: 'announcement',
-    img: 'https://images.unsplash.com/photo-1576091160550-2173dba999ef?auto=format&fit=crop&q=80&w=1200',
-    title: L("BIGUS'da yangi: kamera orqali doza tasdig'i", "Новое в BIGUS: подтверждение приёма камерой", "New in BIGUS: camera dose confirmation"),
-    content: L(
-`Endi dorini ichganingizni kamera orqali tasdiqlashingiz mumkin. Doza tugmasini bosing — kamera ochiladi.
-
-Tahlil telefoningizning o'zida bajariladi — video hech qayerga yuborilmaydi. Har bir tasdiqlangan doza uchun H-Coin beriladi, shifokoringiz esa qat'iyatingizni real vaqtda ko'radi.`,
-`Теперь приём лекарства можно подтвердить камерой: нажмите на дозу — откроется камера.
-
-Анализ выполняется на вашем телефоне — видео никуда не отправляется. За каждую подтверждённую дозу начисляются H-Coin.`,
-`You can now confirm a dose with your camera: tap the dose and the camera opens.
-
-The analysis runs on your phone — the video is never uploaded. Every confirmed dose earns H-Coins.`),
-    quiz: [],
-  },
+// Demo pharmacies: fictional names at real Tashkent locations, each with photos and a
+// medicine list (prices are illustrative). Photos: public/demo/pharmacies (Unsplash License).
+const CATALOG: [string, string, number][] = [
+  ['Paratsetamol', '500 mg, 10 tabletka', 3500], ['Ibuprofen', '400 mg, 20 tabletka', 12500], ['Nimesil', '100 mg, 30 paket', 98000],
+  ['Metformin', '850 mg, 60 tabletka', 32000], ['Metformin', '1000 mg, 60 tabletka', 41000], ['Gliklazid MV', '60 mg, 30 tabletka', 38000],
+  ['Insulin glargin', '100 TB/ml, 3 ml shprits-ruchka', 168000], ['Amlodipin', '5 mg, 30 tabletka', 18500], ['Amlodipin', '10 mg, 30 tabletka', 23000],
+  ['Lizinopril', '10 mg, 28 tabletka', 24000], ['Losartan', '50 mg, 30 tabletka', 27000], ['Bisoprolol', '5 mg, 30 tabletka', 29500],
+  ['Atorvastatin', '20 mg, 30 tabletka', 46000], ['Rozuvastatin', '10 mg, 28 tabletka', 61000], ['Aspirin kardio', '100 mg, 28 tabletka', 27000],
+  ['Klopidogrel', '75 mg, 28 tabletka', 52000], ['Omeprazol', '20 mg, 30 kapsula', 21000], ['Pantoprazol', '40 mg, 28 tabletka', 44000],
+  ['Amoksitsillin', '500 mg, 16 kapsula', 26000], ['Amoksiklav', '625 mg, 14 tabletka', 68000], ['Azitromitsin', '500 mg, 3 tabletka', 35000],
+  ['Tsiprofloksatsin', '500 mg, 10 tabletka', 19000], ['Loratadin', '10 mg, 10 tabletka', 9800], ['Setirizin', '10 mg, 20 tabletka', 16000],
+  ['Vitamin D3', '2000 ME, 60 kapsula', 54000], ['Magniy B6', '30 tabletka', 47000], ['Temir (Ferrum Lek)', '100 mg, 30 chaynaladigan tabletka', 58000],
+  ['Levotiroksin', '50 mkg, 100 tabletka', 33000], ['Drotaverin', '40 mg, 20 tabletka', 9000], ['Smekta', '3 g, 10 paket', 39000],
+  ['Regidron', '18,9 g, 20 paket', 42000], ['Xlorgeksidin', '0,05%, 100 ml', 6500], ['Termometr (elektron)', '1 dona', 35000],
+  ['Tonometr (avtomatik)', '1 dona', 420000], ['Glyukometr test-chiziqlari', '50 dona', 165000],
 ];
-news.forEach((n, i) => {
-  db.prepare('INSERT INTO news(id, title, content, image_url, category, quiz, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(newId(), JSON.stringify(n.title), JSON.stringify(n.content), n.img, n.category, JSON.stringify(n.quiz), nowMs - (i * 3 + 1) * DAY);
+const pharmacies: { name: string; address: string; phone: string; hours: string; is24h?: boolean; lat: number; lng: number; photos: number[]; desc: string; n: number }[] = [
+  { name: 'Demo Shifo Apteka — Chilonzor', address: 'Toshkent, Chilonzor tumani, Bunyodkor shoh ko‘chasi', phone: '+998 71 200 00 01', hours: '08:00–22:00', lat: 41.2856, lng: 69.2034, photos: [1, 4, 7], desc: 'Retsept bo‘yicha dorilar, tibbiy buyumlar. Naqd va karta orqali to‘lov.', n: 28 },
+  { name: 'Demo Dori-Darmon 24/7 — Yunusobod', address: 'Toshkent, Yunusobod tumani, Amir Temur shoh ko‘chasi', phone: '+998 71 200 00 02', hours: '', is24h: true, lat: 41.3647, lng: 69.2880, photos: [2, 5, 8], desc: 'Kecha-kunduz ochiq. Insulin va qandli diabet uchun mahsulotlar doim bor.', n: 32 },
+  { name: 'Demo Salomat Farm — Mirzo Ulug‘bek', address: 'Toshkent, Mirzo Ulug‘bek tumani, Buyuk Ipak yo‘li', phone: '+998 71 200 00 03', hours: '09:00–21:00', lat: 41.3260, lng: 69.3340, photos: [3, 6], desc: 'Bepul qon bosimini o‘lchash xizmati mavjud.', n: 20 },
+  { name: 'Demo Med Apteka — Yakkasaroy', address: 'Toshkent, Yakkasaroy tumani, Shota Rustaveli ko‘chasi', phone: '+998 71 200 00 04', hours: '08:00–20:00', lat: 41.2925, lng: 69.2660, photos: [9, 1], desc: 'Bolalar uchun dorilar va gigiyena mahsulotlari.', n: 18 },
+  { name: 'Demo Vita Plus — Shayxontohur', address: 'Toshkent, Shayxontohur tumani, Navoiy ko‘chasi', phone: '+998 71 200 00 05', hours: '08:00–23:00', lat: 41.3190, lng: 69.2500, photos: [10, 2], desc: 'Yetkazib berish xizmati bor (shahar ichida).', n: 24 },
+  { name: 'Demo Sog‘lom Hayot — Olmazor', address: 'Toshkent, Olmazor tumani, Qorasaroy ko‘chasi', phone: '+998 71 200 00 06', hours: '08:00–21:00', lat: 41.3440, lng: 69.2170, photos: [4, 9], desc: 'Vitaminlar va parhez qo‘shimchalari katta tanlovda.', n: 16 },
+  { name: 'Demo Oila Apteka — Sergeli', address: 'Toshkent, Sergeli tumani, Yangi Sergeli ko‘chasi', phone: '+998 71 200 00 07', hours: '07:30–22:00', lat: 41.2270, lng: 69.2210, photos: [5, 3], desc: 'Nafaqaxo‘rlar uchun chegirma.', n: 22 },
+  { name: 'Demo Darmon 24 — Mirobod', address: 'Toshkent, Mirobod tumani, Taras Shevchenko ko‘chasi', phone: '+998 71 200 00 08', hours: '', is24h: true, lat: 41.2990, lng: 69.2790, photos: [1, 10, 6], desc: 'Kecha-kunduz ochiq. Tibbiy asbob-uskunalar bo‘limi bor.', n: 30 },
+  { name: 'Demo Nur Farm — Yashnobod', address: 'Toshkent, Yashnobod tumani, Mahtumquli ko‘chasi', phone: '+998 71 200 00 09', hours: '08:00–20:00', lat: 41.3010, lng: 69.3290, photos: [7, 8], desc: '', n: 15 },
+  { name: 'Demo Hayot Apteka — Uchtepa', address: 'Toshkent, Uchtepa tumani, Lutfiy ko‘chasi', phone: '+998 71 200 00 10', hours: '09:00–19:00', lat: 41.2950, lng: 69.1800, photos: [6, 4], desc: 'Mo‘ljal: Uchtepa bozori yonida.', n: 0 },
+];
+pharmacies.forEach((p, i) => {
+  const id = newId();
+  const [main, ...rest] = p.photos.map(n => `/demo/pharmacies/p${n}.jpg`);
+  db.prepare("INSERT INTO pharmacies(id, name, address, phone, hours, is_24h, description, lat, lng, photo_url, gallery, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo', ?, ?)")
+    .run(id, p.name, p.address, p.phone, p.hours, p.is24h ? 1 : 0, p.desc, p.lat, p.lng, main, JSON.stringify(rest), nowMs - (i + 5) * DAY, nowMs - (i % 3) * DAY);
+  // A different, stable subset of the catalogue for each pharmacy, prices ±12%.
+  const picked = CATALOG.map((c, k) => ({ c, r: rnd(), k })).sort((a, b) => a.r - b.r).slice(0, p.n);
+  for (const { c: [name, form, base] } of picked) {
+    const price = Math.round(base * (0.88 + rnd() * 0.24) / 100) * 100;
+    db.prepare('INSERT INTO pharmacy_drugs(id, pharmacy_id, name, form, price, in_stock, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(newId(), id, name, form, price, rnd() < 0.88 ? 1 : 0, nowMs - (i % 3) * DAY);
+  }
 });
 
 // Real, publicly available YouTube videos (checked to exist).
@@ -235,7 +179,7 @@ for (const ps of patients) {
         if (forced || rnd() < ps.adherence) {
           const ts = Math.min(nowMs - 60000, due + (rnd() * 40 - 10) * 60000);
           pills[i] += 1;
-          history.push({ dayIndex: i, timestamp: ts, action: 'taken' });
+          history.push({ dayIndex: i, timestamp: ts, action: 'taken', method: rnd() < 0.82 ? 'camera' : 'manual' });
           coins += Math.round(50 / ppd);
           takenTotal++;
         }

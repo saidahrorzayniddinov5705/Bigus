@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, Users, Trash2, PlusCircle, Server, History } from 'lucide-react';
+import { KeyRound, Users, Trash2, PlusCircle, Server, History, MapPin } from 'lucide-react';
 import { api } from '../../lib/api';
 import { Card, Btn, Field, inputCls, Empty, errText, fmtDateTime, fmtDate } from './ui';
 import { cn } from '../../lib/utils';
@@ -9,6 +9,8 @@ const ACTIONS: Record<string, string> = {
   'delete-patient': "Bemorni o'chirdi", 'assign-med': 'Dori tayinladi', 'edit-med': 'Dorini tahrirladi', 'delete-med': "Dorini o'chirdi",
   'fulfill-redemption': "Sovg'ani berdi", 'cancel-redemption': "So'rovni bekor qildi", 'review-report': "Xabarni ko'rib chiqdi",
   'add-news': "Yangilik qo'shdi", 'edit-news': 'Yangilikni tahrirladi', 'delete-news': "Yangilikni o'chirdi",
+  'add-pharmacy': "Apteka qo'shdi", 'edit-pharmacy': 'Aptekani tahrirladi', 'delete-pharmacy': "Aptekani o'chirdi",
+  'import-drugs': "Dorilar ro'yxatini yukladi", 'yandex-key': 'Yandex xarita kaliti',
   'add-video': "Video qo'shdi", 'edit-video': 'Videoni tahrirladi', 'delete-video': "Videoni o'chirdi",
   'export-patients': "Bemorlar ro'yxatini yuklab oldi", 'add-staff': "Xodim qo'shdi", 'delete-staff': "Xodimni o'chirdi",
 };
@@ -20,6 +22,7 @@ export default function Settings({ staff }: { staff: any }) {
   const [list, setList] = useState<any[]>([]);
   const [audit, setAudit] = useState<any[]>([]);
   const [nu, setNu] = useState({ name: '', email: '', password: '', role: 'doctor' });
+  const [ykey, setYkey] = useState('');
 
   const loadStaff = () => isAdmin && api<any[]>('/api/admin/staff').then(setList).catch(() => {});
   useEffect(() => {
@@ -63,7 +66,13 @@ export default function Settings({ staff }: { staff: any }) {
           <>
             {[
               ['Server va baza', true, `Ishlayapti · baza hajmi ${system.dbSizeKb} KB`],
-              ['AI yordamchi (Gemini)', system.ai, system.ai ? 'Ulangan' : "Ulanmagan — server/.env faylida GEMINI_API_KEY ni kiriting"],
+              ['AI yordamchi (Claude)', system.ai && !system.aiError, !system.ai ? "Ulanmagan — server/.env faylida ANTHROPIC_API_KEY ni kiriting"
+                : !system.aiError ? 'Ulangan'
+                : system.aiError.kind === 'credit' ? `Ishlamayapti: Anthropic hisobida kredit tugagan (${fmtDateTime(system.aiError.at)}). console.anthropic.com → Plans & Billing da to'ldiring.`
+                : system.aiError.kind === 'auth' ? `Ishlamayapti: API kaliti noto'g'ri yoki bekor qilingan (${fmtDateTime(system.aiError.at)}).`
+                : system.aiError.kind === 'rate' ? `Vaqtincha cheklov: so'rovlar limiti oshdi (${fmtDateTime(system.aiError.at)}).`
+                : `Oxirgi so'rov xato bilan tugadi (${fmtDateTime(system.aiError.at)}).`],
+              ['Yandex xarita', true, system.yandexKey ? 'Ishlayapti · kalit kiritilgan' : "Ishlayapti · kalitsiz (manzil bo'yicha qidirish uchun kalit kerak)"],
               ['Telegram eslatmalari', system.telegram && system.telegramBot, system.telegramBot ? `Bot: @${system.telegramBot}` : "O'chiq — server/.env faylida TELEGRAM_BOT_TOKEN ni kiriting"],
             ].map(([k, ok, v]) => (
               <div key={k as string} className="flex items-start gap-3 p-3 rounded-xl bg-white/5">
@@ -74,6 +83,27 @@ export default function Settings({ staff }: { staff: any }) {
           </>
         )}
       </Card>
+
+      {isAdmin && (
+        <Card className="space-y-4">
+          <h3 className="text-lg font-black text-white flex items-center gap-2"><MapPin className="w-5 h-5 text-cyan-400" /> Yandex xarita kaliti</h3>
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Xarita kalitsiz ham ko'rinadi. Kalit admin panelda <b>manzil yozib xaritadan topish</b> uchun kerak va Yandex shartlariga ko'ra tavsiya etiladi.
+            Bepul kalit: <a className="text-cyan-400 underline" href="https://developer.tech.yandex.ru/services" target="_blank" rel="noopener noreferrer">developer.tech.yandex.ru</a> → «Подключить API» → «JavaScript API и HTTP Геокодер» (bepul tarif).
+          </p>
+          <div className="flex gap-2">
+            <input className={inputCls} placeholder={system?.yandexKey ? 'Kalit kiritilgan — almashtirish uchun yangisini yozing' : "Kalitni shu yerga qo'ying"} value={ykey} onChange={e => setYkey(e.target.value)} />
+            <Btn disabled={!ykey.trim()} onClick={async () => {
+              try { await api('/api/admin/settings/yandex-key', { method: 'PUT', body: { key: ykey.trim() } }); setYkey(''); setSystem({ ...system, yandexKey: true }); alert("Saqlandi. Sahifani yangilang (F5) — xarita yangi kalit bilan ochiladi."); }
+              catch (e) { alert(errText(e)); }
+            }}>Saqlash</Btn>
+          </div>
+          {system?.yandexKey && <button className="text-xs text-red-400 hover:underline" onClick={async () => {
+            if (!confirm("Kalit o'chirilsinmi?")) return;
+            try { await api('/api/admin/settings/yandex-key', { method: 'PUT', body: { key: '' } }); setSystem({ ...system, yandexKey: false }); } catch (e) { alert(errText(e)); }
+          }}>Kalitni o'chirish</button>}
+        </Card>
+      )}
 
       {isAdmin && (
         <Card className="space-y-4">

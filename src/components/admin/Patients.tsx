@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Search, Download, ChevronLeft, Trash2, KeyRound, Pill, PlusCircle, Pencil, Pause, Play, Send, Gift, MessageSquareWarning, StickyNote, Clock } from 'lucide-react';
 import { api, poll, downloadFile } from '../../lib/api';
 import { pillsPerDay, dayIndexFor, takenOn, computeAdherence, courseDate, localDateStr } from '../../lib/adherence';
+import { tierOf } from '../../lib/shop';
 import { Card, Btn, Field, inputCls, Empty, Modal, FREQUENCY_LABELS, DEFAULT_TIMES, SHOP_ITEM_LABELS, SEVERITY, errText, fmtDate, fmtDateTime, relTime, rateColor } from './ui';
 import { cn } from '../../lib/utils';
 
@@ -263,6 +264,9 @@ export function PatientDetail({ id, onBack, onDeleted }: { id: string; onBack: (
                   const finished = idx >= m.durationDays;
                   const notStarted = idx < 0;
                   const lastTaken = [...(m.history || [])].reverse().find((h: any) => h.action === 'taken');
+                  const takenEntries = (m.history || []).filter((h: any) => h.action === 'taken' && h.method);
+                  const byCamera = takenEntries.filter((h: any) => h.method === 'camera').length;
+                  const methodLabel = (h: any) => h?.method === 'camera' ? ' · 📷 kamera bilan' : h?.method === 'manual' ? ' · ✋ qo‘lda' : '';
                   return (
                     <div key={m.id} className={cn('p-4 md:p-5 rounded-2xl border', m.status === 'stopped' ? 'bg-white/[0.02] border-white/5 opacity-70' : 'bg-white/5 border-white/10')}>
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -288,7 +292,8 @@ export function PatientDetail({ id, onBack, onDeleted }: { id: string; onBack: (
                       <div className="flex flex-wrap justify-between gap-2 mt-3 text-[12px] text-zinc-400 font-bold">
                         <span>Qabul qilingan: {m.totalPills - m.remainingPills}/{m.totalPills}</span>
                         {!finished && !notStarted && <span>Bugun: {takenOn(m, idx)}/{ppd}</span>}
-                        <span>Oxirgi qabul: {lastTaken ? fmtDateTime(lastTaken.timestamp) : '—'}</span>
+                        {takenEntries.length > 0 && <span title="Bemor dorini kamera tekshiruvi orqali ichganini tasdiqlagan dozalar">Kamera bilan tasdiqlangan: {byCamera}/{takenEntries.length}</span>}
+                        <span>Oxirgi qabul: {lastTaken ? fmtDateTime(lastTaken.timestamp) + methodLabel(lastTaken) : '—'}</span>
                       </div>
                       <div className="flex flex-wrap gap-2 mt-4">
                         <Btn variant="ghost" onClick={() => setMedModal({ med: m })}><Pencil className="w-4 h-4" /> Tahrirlash</Btn>
@@ -380,7 +385,7 @@ export const RedemptionRow: React.FC<{ r: any; onDone: () => void; showPatient?:
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-white/5 rounded-2xl border border-white/5">
       <div className="min-w-0">
-        <p className="font-bold text-white text-sm">{SHOP_ITEM_LABELS[r.itemNameKey] || r.itemNameKey}</p>
+        <p className="font-bold text-white text-sm">{SHOP_ITEM_LABELS[r.itemNameKey] || r.itemNameKey}{tierOf(r.itemId) && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-black uppercase">{tierOf(r.itemId)}</span>}</p>
         <p className="text-[11px] text-zinc-500">
           {showPatient && <button className="text-cyan-300 font-bold hover:underline mr-1" onClick={() => openPatient?.(r.patientId)}>{r.patientName}</button>}
           {r.price?.toLocaleString()} H-Coin · {fmtDate(r.createdAt)}

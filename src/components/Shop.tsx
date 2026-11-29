@@ -6,8 +6,8 @@
 import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Coins, Pill, Video, Footprints, Gamepad2, Clock, CheckCircle2, XCircle, ShoppingBag, X, Loader2, Lock } from 'lucide-react';
-import { SHOP_ITEMS, REWARD_LIMITS, ShopItem } from '../lib/shop';
-import { longDate } from './NewsReader';
+import { SHOP_ITEMS, REWARD_LIMITS, ShopItem, itemLabel, tierOf } from '../lib/shop';
+import { longDate } from '../lib/utils';
 
 type Props = {
   t: any;
@@ -66,7 +66,7 @@ export default function Shop({ t, language, balance, redemptions, onRedeem }: Pr
           {nextGoal && (
             <div className="md:w-72 bg-white/10 rounded-2xl p-4 backdrop-blur">
               <p className="text-[11px] font-black uppercase tracking-widest text-white/60 mb-1">{t('nextGoal')}</p>
-              <p className="font-bold text-sm mb-3 truncate">{t(nextGoal.nameKey)} · {fmt(nextGoal.price)}</p>
+              <p className="font-bold text-sm mb-3 truncate">{itemLabel(nextGoal, t)} · {fmt(nextGoal.price)}</p>
               <div className="h-2 rounded-full bg-white/15 overflow-hidden">
                 <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300" style={{ width: `${Math.min(100, ((balance - prevPrice) / Math.max(1, nextGoal.price - prevPrice)) * 100)}%` }} />
               </div>
@@ -104,6 +104,7 @@ export default function Shop({ t, language, balance, redemptions, onRedeem }: Pr
                 </div>
                 <div className="p-3 md:p-4 flex-1 flex flex-col">
                   <h3 className="text-[14px] md:text-[16px] font-bold text-zinc-900 dark:text-white leading-snug line-clamp-2 min-h-[2.5em]">{t(item.nameKey)}</h3>
+                  {item.tier && <span className="self-start -mt-1 mb-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-[11px] font-black text-amber-700 dark:text-amber-300 uppercase tracking-wider">{item.tier}</span>}
                   <div className="mt-auto pt-3">
                     {can ? (
                       <button onClick={() => setConfirm(item)} className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-[13px] transition-colors">
@@ -123,6 +124,8 @@ export default function Shop({ t, language, balance, redemptions, onRedeem }: Pr
             );
           })}
         </div>
+        {/* the photos are CC-licensed — their authors are listed in public/shop/credits.txt */}
+        <p className="mt-4 text-[11px] text-zinc-400 dark:text-zinc-500">{t('shopPhotoCredit')} <a href="/shop/credits.txt" target="_blank" rel="noopener noreferrer" className="underline hover:text-zinc-600 dark:hover:text-zinc-300">{t('shopPhotoAuthors')}</a></p>
       </section>
 
       {/* Orders */}
@@ -138,7 +141,7 @@ export default function Shop({ t, language, balance, redemptions, onRedeem }: Pr
                 <li key={r.id} className="flex items-center gap-3 py-3">
                   {it ? <img src={it.img} alt="" className="w-12 h-12 rounded-xl object-cover shrink-0" /> : <span className="w-12 h-12 rounded-xl bg-zinc-100 dark:bg-white/10 shrink-0" />}
                   <div className="flex-1 min-w-0">
-                    <p className="font-bold text-sm text-zinc-900 dark:text-white truncate">{t(r.itemNameKey)}</p>
+                    <p className="font-bold text-sm text-zinc-900 dark:text-white truncate">{t(r.itemNameKey)}{tierOf(r.itemId) ? ` · ${tierOf(r.itemId)}` : ''}</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 font-semibold">{longDate(r.createdAt, language)} · {fmt(r.price)} H-Coin</p>
                   </div>
                   {statusChip(r.status)}
@@ -173,7 +176,7 @@ export default function Shop({ t, language, balance, redemptions, onRedeem }: Pr
                     <img src={confirm.img} alt="" className="w-20 h-20 rounded-2xl object-cover shrink-0" />
                     <div className="min-w-0">
                       <p className="text-xs font-black uppercase tracking-widest text-zinc-500 dark:text-zinc-400">{t('confirmOrder')}</p>
-                      <h3 className="text-lg font-black text-zinc-900 dark:text-white leading-snug">{t(confirm.nameKey)}</h3>
+                      <h3 className="text-lg font-black text-zinc-900 dark:text-white leading-snug">{itemLabel(confirm, t)}</h3>
                     </div>
                   </div>
                   <dl className="space-y-2 text-sm font-semibold mb-5 bg-zinc-50 dark:bg-white/5 rounded-2xl p-4">

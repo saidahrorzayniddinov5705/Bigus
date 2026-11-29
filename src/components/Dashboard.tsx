@@ -35,6 +35,7 @@ import {
   Gamepad2,
   MousePointer2,
   Map as MapIcon,
+  MapPin,
   Video,
   Play,
   RotateCcw,
@@ -63,7 +64,7 @@ import {
 import { Medication, AdherenceData, ChatMessage, UserStats, HealthTip, VideoLesson, VideoQuizQuestion } from '../types';
 import { chatWithAssistant, generateHealthTip } from '../lib/gemini';
 import { pillsPerDay, dayIndexFor, courseDate, takenOn, totalTaken, computeAdherence, computeAdherenceInRange, computeStreak, todaySummary, localDateStr } from '../lib/adherence';
-import { cn, extractYoutubeId } from '../lib/utils';
+import { cn, extractYoutubeId, lazyWithReload } from '../lib/utils';
 import { useLanguage } from '../contexts/LanguageContext';
 import { Language, translations } from '../lib/i18n';
 
@@ -74,14 +75,16 @@ import { SHOP_ITEMS, REWARD_LIMITS } from '../lib/shop';
 
 // Lazy-loaded: these pull in heavy libraries (TensorFlow.js/handpose, Leaflet maps)
 // that most sessions never touch, so we keep them out of the main bundle.
-const CameraCheck = lazy(() => import('./CameraCheck'));
-const TaskView = lazy(() => import('./TaskView'));
-import { FlyingCapsuleGame, CoinTapGame } from './Games';
-import NewsReader, { longDate } from './NewsReader';
+const CameraCheck = lazyWithReload(() => import('./CameraCheck'));
+const TaskView = lazyWithReload(() => import('./TaskView'));
+import { FlyingCapsuleGame } from './Games';
+import RefillCard from './RefillCard';
+import DoctorReport from './DoctorReport';
+import Insights from './Insights';
+import Pharmacies from './Pharmacies';
 import VideoLessons from './VideoLessons';
 import Shop from './Shop';
 import Landing from './Landing';
-import { validQuiz } from '../lib/quiz';
 
 // Honest, empty-until-real-data defaults. These used to be filled with
 // impressive-looking fake numbers (14-day streak, 450 coins, two demo
@@ -155,7 +158,6 @@ export default function Dashboard() {
   const shortDate = (d: Date) => language === 'uz' ? `${d.getDate()} ${UZ_MONTHS[d.getMonth()]}`
     : language === 'uz-cyrl' ? `${d.getDate()} ${UZ_CYRL_MONTHS[d.getMonth()]}`
     : d.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
-  const categoryLabel = (cat?: string) => cat === 'article' ? t('catArticle' as any) : cat === 'announcement' ? t('catAnnouncement' as any) : t('catNews' as any);
 
   // A rough "you're doing as well as the top X%" tier for the motivational
   // card — based on the patient's REAL adherence rate above, not on how much
@@ -170,8 +172,23 @@ export default function Dashboard() {
   // actually shown to patients has always been computed live from XP, so we
   // use that same computation everywhere instead of the stale stored field.
   const currentLevel = Math.max(1, Math.floor(stats.xp / 100));
-  const [news, setNews] = useState<any[]>([]);
-  const [activeTab, setActiveTab] = useState<'plan' | 'ai' | 'insights' | 'shop' | 'news' | 'games' | 'tasks' | 'videos'>('plan');
+  // The shop lives at the bottom of the games page ("O'yin va do'kon"); an old saved 'shop' opens that page.
+  type Tab = 'plan' | 'ai' | 'insights' | 'pharmacies' | 'games' | 'tasks' | 'videos';
+  const TABS: Tab[] = ['plan', 'ai', 'insights', 'pharmacies', 'games', 'tasks', 'videos'];
+  // Remember the open section, so F5 (page refresh) keeps the patient where they were.
+  const [activeTab, setActiveTab] = useState<Tab>(() => {
+    try { const raw = sessionStorage.getItem('bigus_tab'); const v = (raw === 'shop' ? 'games' : raw) as Tab; return TABS.includes(v) ? v : 'plan'; } catch { return 'plan'; }
+  });
+  useEffect(() => { try { sessionStorage.setItem('bigus_tab', activeTab); } catch { /* ignore */ } }, [activeTab]);
+  // "Qayerdan olaman?" (refill card) → the pharmacy map, already searching for that medicine.
+  const [pharmacySearch, setPharmacySearch] = useState<{ text: string; at: number } | null>(null);
+  const [isDoctorReportOpen, setIsDoctorReportOpen] = useState(false);
+  const findMedicineInPharmacies = (name: string) => { setPharmacySearch({ text: name, at: Date.now() }); setActiveTab('pharmacies'); };
+  // The coin counter in the header leads to the shop, which is the lower part of the games page.
+  const openShop = () => {
+    setActiveTab('games');
+    setTimeout(() => document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350);
+  };
   // New tab → start at the top of the page (the bottom nav is used far down).
   useEffect(() => { window.scrollTo({ top: 0, behavior: 'smooth' }); }, [activeTab]);
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -201,7 +218,7 @@ export default function Dashboard() {
     return true;
   });
   const [isLangMenuOpen, setIsLangMenuOpen] = useState(false);
-  const [activeGame, setActiveGame] = useState<'none' | 'flappy' | 'clicker'>('none');
+  const [activeGame, setActiveGame] = useState<'none' | 'flappy'>('none');
   const [shownNotifications, setShownNotifications] = useState<string[]>([]);
   const [activeReminder, setActiveReminder] = useState<{ id: string, name: string, time: string } | null>(null);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
@@ -304,12 +321,6 @@ export default function Dashboard() {
     }
   }, [messages, isTyping]);
 
-  useEffect(() => {
-    const load = () => api<any[]>('/api/news').then(setNews).catch(e => console.error('News load error:', e));
-    load();
-    return poll(load, 60_000);
-  }, []);
-
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [pendingMedToggle, setPendingMedToggle] = useState<{medId: string, dayIndex: number} | null>(null);
 
@@ -395,41 +406,6 @@ export default function Dashboard() {
     return () => clearInterval(interval);
   }, [meds, shownNotifications, language, t, activeReminder]);
   const [selectedHistoryMed, setSelectedHistoryMed] = useState<{med: any, dayIndex: number, timestamp: number} | null>(null);
-  const [selectedNews, setSelectedNews] = useState<any | null>(null);
-  const [quizAnswers, setQuizAnswers] = useState<{[key: number]: number}>({});
-  const [quizSubmitted, setQuizSubmitted] = useState<boolean>(false);
-  const [showQuizResult, setShowQuizResult] = useState<{correct: number, total: number, reward: number} | null>(null);
-  const [showAllNewsModal, setShowAllNewsModal] = useState(false);
-
-  // Reset the quiz only when another article is opened (not when the user's
-  // data refreshes — that used to wipe the result right after submitting).
-  useEffect(() => {
-    if (selectedNews) {
-       setQuizAnswers({});
-       setShowQuizResult(null);
-    }
-  }, [selectedNews?.id]);
-  useEffect(() => {
-    if (selectedNews) setQuizSubmitted(userData?.completedQuizzes?.includes(selectedNews.id) || false);
-  }, [selectedNews?.id, userData?.completedQuizzes]);
-  const closeNews = useCallback(() => setSelectedNews(null), []);
-
-  const handleQuizSubmit = async () => {
-      const quizzes = validQuiz(selectedNews);
-      if (!selectedNews || quizzes.length === 0) return;
-      if (userData?.completedQuizzes?.includes(selectedNews.id)) return;
-
-      try {
-          const answers = quizzes.map((_: any, i: number) => quizAnswers[i]);
-          const r = await api<any>(`/api/news/${selectedNews.id}/quiz`, { body: { answers } });
-          applyUser(r.user);
-          setQuizSubmitted(true);
-          setShowQuizResult({ correct: r.correct, total: r.total, reward: r.reward });
-      } catch (e) {
-          console.error("Quiz result save error", e);
-          alert(t('errorOccurred' as any));
-      }
-  };
 
   // Only TODAY's dose can be marked. The old timeline let a patient tap any
   // day — including future ones — and mark them "taken", which inflated the
@@ -450,9 +426,9 @@ export default function Dashboard() {
     setIsCameraOpen(true);
   };
 
-  const applyMedToggle = async (medId: string, dayIndex: number) => {
+  const applyMedToggle = async (medId: string, dayIndex: number, method: 'camera' | 'manual') => {
     try {
-      const r = await api<any>('/api/doses', { body: { medId, dayIndex } });
+      const r = await api<any>('/api/doses', { body: { medId, dayIndex, method } });
       applyMe({ user: r.user, meds: r.meds });
     } catch (e) {
       console.error("Failed to save dose", e);
@@ -462,10 +438,10 @@ export default function Dashboard() {
     }
   };
 
-  const handleCameraVerify = (success: boolean) => {
+  const handleCameraVerify = (success: boolean, method: 'camera' | 'manual') => {
      setIsCameraOpen(false);
      if (success && pendingMedToggle) {
-        applyMedToggle(pendingMedToggle.medId, pendingMedToggle.dayIndex);
+        applyMedToggle(pendingMedToggle.medId, pendingMedToggle.dayIndex, method);
      }
      setPendingMedToggle(null);
   };
@@ -521,14 +497,16 @@ export default function Dashboard() {
     setUserInput('');
     setIsTyping(true);
 
-    const history = messages.map(m => ({
+    // Error notices are not real answers; the greeting is ours, not the model's.
+    const history = messages.filter(m => !m.failed).map(m => ({
       role: (m.role === 'user' ? 'user' : 'model') as 'user' | 'model',
       parts: [{ text: m.content }]
     }));
 
     const result = await chatWithAssistant(history, text, language);
-    const reply = 'text' in result ? result.text : t((result.reason === 'not-configured' ? 'aiNotConfigured' : 'aiError') as any);
-    setMessages(prev => [...prev, { role: 'assistant', content: reply, timestamp: Date.now() }]);
+    const ok = 'text' in result;
+    const reply = ok ? result.text : t((result.reason === 'not-configured' ? 'aiNotConfigured' : 'aiError') as any);
+    setMessages(prev => [...prev, { role: 'assistant', content: reply, timestamp: Date.now(), failed: !ok }]);
     setIsTyping(false);
   };
 
@@ -622,11 +600,11 @@ export default function Dashboard() {
           </div>
 
           <div className="hidden lg:flex items-center p-1.5 rounded-full bg-zinc-100/50 dark:bg-white/5 backdrop-blur-md border border-white/40 dark:border-white/10 shadow-inner transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]">
-            {['plan', 'news', 'ai', 'tasks', 'videos', 'insights', 'shop', 'games'].map((tab) => (
+            {['plan', 'pharmacies', 'ai', 'tasks', 'videos', 'insights', 'games'].map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab as any)}
-                className={cn("relative px-6 py-2 text-[15px] font-bold rounded-full transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]", activeTab === tab ? "text-zinc-900 dark:text-white" : "text-zinc-500 dark:text-blue-100/60 hover:text-zinc-800 dark:hover:text-white")}
+                className={cn("relative px-3.5 xl:px-5 py-2 text-[14px] xl:text-[15px] whitespace-nowrap font-bold rounded-full transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]", activeTab === tab ? "text-zinc-900 dark:text-white" : "text-zinc-500 dark:text-blue-100/60 hover:text-zinc-800 dark:hover:text-white")}
               >
                 {activeTab === tab && (
                   <motion.div
@@ -636,9 +614,9 @@ export default function Dashboard() {
                   />
                 )}
                 <span className="relative z-10 flex items-center justify-center gap-1.5">
-                  {tab === 'plan' ? t('dashboard') : tab === 'news' ? (t('news') || 'Yangiliklar') : tab === 'ai' ? (
+                  {tab === 'plan' ? t('dashboard') : tab === 'pharmacies' ? t('pharmacies' as any) : tab === 'ai' ? (
                      <>BIGUS AI <Zap className="w-3.5 h-3.5 md:w-4 md:h-4 text-cyan-500 drop-shadow-[0_0_8px_rgba(6,182,212,0.6)]" /></>
-                  ) : tab === 'tasks' ? t('tasks' as any) : tab === 'videos' ? t('videoLessons' as any) : tab === 'insights' ? t('insights') : tab === 'shop' ? t('shop' as any) : t('games' as any)}
+                  ) : tab === 'tasks' ? t('tasks' as any) : tab === 'videos' ? t('videoLessons' as any) : tab === 'insights' ? t('insights') : t('gamesAndShop' as any)}
                 </span>
               </button>
             ))}
@@ -682,7 +660,7 @@ export default function Dashboard() {
               )}
             </AnimatePresence>
           </div>
-          <button onClick={() => setActiveTab('shop')} className="flex items-center gap-1.5 glass-button px-2 md:px-4 py-2 rounded-full h-[36px] md:h-[40px] hover:scale-105 transition-transform active:scale-95">
+          <button onClick={openShop} className="flex items-center gap-1.5 glass-button px-2 md:px-4 py-2 rounded-full h-[36px] md:h-[40px] hover:scale-105 transition-transform active:scale-95">
              <Trophy className="w-3.5 h-3.5 md:w-4 md:h-4 text-yellow-500" strokeWidth={2.5} />
              <span className="text-[10px] md:text-[12px] font-black font-mono tracking-wider text-zinc-900 dark:text-white">{stats.hCoins}</span>
           </button>
@@ -1053,175 +1031,17 @@ export default function Dashboard() {
                   initial={{ opacity: 0, scale: 0.98 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.98 }}
-                  className="space-y-8"
                 >
-                  <section className="glass-panel rounded-[32px] md:rounded-[40px] p-5 md:p-8 xl:p-10 border-white/60 dark:border-white/10">
-                    <h2 className="text-[22px] md:text-[28px] font-black mb-6 md:mb-8 text-zinc-900 dark:text-white">{t('longTermReport')}</h2>
-                    <div className="relative h-[300px] md:h-[400px] w-full bg-white dark:bg-slate-800/40 rounded-[24px] p-3 md:p-6 shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.1)] border border-black/5 dark:border-white/5">
-                        {weekly.rate === null && computeAdherence(meds).rate === null && (
-                          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center text-center px-6 pointer-events-none">
-                            <Activity className="w-9 h-9 text-cyan-500/50 mb-3" />
-                            <p className="font-bold text-zinc-700 dark:text-zinc-200">{t('chartEmptyTitle' as any)}</p>
-                            <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1 max-w-xs">{t('chartEmptyText' as any)}</p>
-                          </div>
-                        )}
-                        <ResponsiveContainer width="100%" height="100%">
-                          {(() => {
-                            // Weekly adherence for the last 5 weeks; weeks with nothing
-                            // due are left empty instead of being drawn as a 0% failure.
-                            const data: { date: string, rate: number | null }[] = [];
-                            for (let w = 4; w >= 0; w--) {
-                               const eDate = new Date();
-                               eDate.setDate(eDate.getDate() - (w * 7));
-                               const sDate = new Date(eDate);
-                               sDate.setDate(sDate.getDate() - 6);
-                               const res = computeAdherenceInRange(meds, sDate, eDate);
-                               data.push({
-                                  date: w === 0 ? t('today' as any) : shortDate(eDate),
-                                  rate: res.rate
-                               });
-                            }
-                            return <AreaChart data={data}>
-                           <defs>
-                             <linearGradient id="colorRate" x1="0" y1="0" x2="0" y2="1">
-                               <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.4}/>
-                               <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
-                             </linearGradient>
-                           </defs>
-                           <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{fill: isDarkMode ? '#93c5fd' : '#64748b', fontSize: 13, fontWeight: 700}} dy={10} />
-                           <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{fill: isDarkMode ? '#93c5fd' : '#64748b', fontSize: 13, fontWeight: 700}} dx={-10} />
-                           <Tooltip
-                             cursor={{ stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '4 4' }}
-                             contentStyle={{
-                               borderRadius: '20px',
-                               border: isDarkMode ? '1px solid rgba(255,255,255,0.1)' : '1px solid rgba(0,0,0,0.05)',
-                               boxShadow: isDarkMode ? '0 8px 32px rgba(0,0,0,0.4)' : '0 8px 32px rgba(0,0,0,0.1)',
-                               background: isDarkMode ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.85)',
-                               backdropFilter: 'blur(24px)',
-                               color: isDarkMode ? '#fff' : '#0f172a'
-                             }}
-                           />
-                           <Area type="monotone" dataKey="rate" connectNulls name="%" dot={{ r: 5, fill: '#38bdf8', stroke: '#fff', strokeWidth: 2 }} stroke="#38bdf8" strokeWidth={5} fillOpacity={1} fill="url(#colorRate)" activeDot={{ r: 8, fill: '#38bdf8', stroke: '#fff', strokeWidth: 4, zIndex: 10 }} />
-                         </AreaChart>
-                         })()}
-                       </ResponsiveContainer>
-                    </div>
-                  </section>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6 xl:gap-8">
-                    <div className="glass-panel p-6 md:p-8 rounded-[32px] md:rounded-[40px] relative overflow-hidden group border-white/60 dark:border-white/10">
-                      <div className="absolute -right-4 -top-4 w-32 h-32 bg-emerald-500 rounded-full blur-[40px] opacity-10 dark:opacity-20 group-hover:opacity-20 dark:group-hover:opacity-40 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"></div>
-                      <div className="p-4 bg-white dark:bg-white/5 dark:backdrop-blur-md rounded-[20px] w-fit mb-5 shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.1)] border border-black/5 dark:border-white/5">
-                        <Leaf className="w-8 h-8 text-emerald-600 dark:text-emerald-400" strokeWidth={2.5} />
-                      </div>
-                      {/* Used to claim "<any drug> is improving your microbial balance" —
-                          an invented medical effect shown for every medicine, even insulin. */}
-                      <h4 className="text-[20px] font-bold text-zinc-900 dark:text-white tracking-tight">{t('bestMedTitle' as any)}</h4>
-                      <p className="text-[15px] text-zinc-600 dark:text-blue-100/70 mt-2 font-medium leading-relaxed">
-                        {(() => {
-                          const scored = meds
-                            .map(m => ({ name: getLangVal(m.customName || m.nameKey), rate: computeAdherence([m]).rate }))
-                            .filter(x => x.rate !== null) as { name: string, rate: number }[];
-                          if (scored.length === 0) return t('bioDesc');
-                          const best = scored.sort((a, b) => b.rate - a.rate)[0];
-                          return t('bestMedDesc' as any).replace('{name}', best.name).replace('{rate}', String(best.rate));
-                        })()}
-                      </p>
-                    </div>
-                    <div className="glass-panel p-6 md:p-8 rounded-[32px] md:rounded-[40px] relative overflow-hidden group border-white/60 dark:border-white/10">
-                      <div className="absolute -right-4 -top-4 w-32 h-32 bg-blue-500 rounded-full blur-[40px] opacity-10 dark:opacity-20 group-hover:opacity-20 dark:group-hover:opacity-40 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"></div>
-                      <div className="p-4 bg-white dark:bg-[#1C1C1E] rounded-[20px] w-fit mb-5 shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.1)] border border-black/5 dark:border-white/5">
-                        <Activity className="w-8 h-8 text-blue-600 dark:text-blue-400" strokeWidth={2.5} />
-                      </div>
-                      <h4 className="text-[20px] font-bold text-zinc-900 dark:text-white tracking-tight">{t('weekDosesTitle' as any)}</h4>
-                      <p className="text-[15px] text-zinc-600 dark:text-blue-100/70 mt-2 font-medium leading-relaxed">
-                        {weekly.expected === 0 ? t('vascularDesc') : t('weekDosesDesc' as any).replace('{taken}', String(weekly.taken)).replace('{expected}', String(weekly.expected))}
-                      </p>
-                    </div>
-                    <div className="glass-panel p-6 md:p-8 rounded-[32px] md:rounded-[40px] relative overflow-hidden group border-white/60 dark:border-white/10">
-                      <div className="absolute -right-4 -top-4 w-32 h-32 bg-yellow-500 rounded-full blur-[40px] opacity-10 dark:opacity-20 group-hover:opacity-20 dark:group-hover:opacity-40 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"></div>
-                      <div className="p-4 bg-white dark:bg-slate-800/40 dark:backdrop-blur-md rounded-[20px] w-fit mb-5 shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.1)] border border-black/5 dark:border-white/5">
-                        <Trophy className="w-8 h-8 text-yellow-600 dark:text-yellow-400" strokeWidth={2.5} />
-                      </div>
-                      <h4 className="text-[20px] font-bold text-zinc-900 dark:text-white tracking-tight">{t('milestoneLevel')}</h4>
-                      <p className="text-[15px] text-zinc-600 dark:text-blue-100/70 mt-2 font-medium leading-relaxed">
-                        {t('streakMilestoneDesc' as any).replace('{days}', String(5 - (realStreak % 5))).replace('{streak}', String(realStreak))}
-                      </p>
-                    </div>
-                  </div>
-
-                  <section className="glass-panel rounded-[32px] md:rounded-[40px] p-6 md:p-8 xl:p-10 border-white/60 dark:border-white/10 mt-8">
-                     <h2 className="text-[24px] font-black tracking-tight text-zinc-900 dark:text-white mb-6 uppercase">{t('vitalsTitle')}</h2>
-                     {/*
-                       This used to show a heart rate / calories / steps / sleep grid filled with
-                       numbers invented from the day-of-month (not from any sensor or wearable
-                       device) — fabricated vital signs presented as real measurements, which is
-                       not acceptable for a health app. There is no fitness-tracker integration in
-                       this app, so until there is one, we say so honestly instead of making up
-                       numbers.
-                     */}
-                     <div className="flex flex-col items-center justify-center py-10 gap-3 text-zinc-400 dark:text-zinc-500 text-center">
-                       <Heart className="w-10 h-10 opacity-40" />
-                       <p className="font-bold max-w-sm">{t('vitalsNotConnected' as any)}</p>
-                     </div>
-                  </section>
+                  <Insights meds={meds} t={t as any} isDark={isDarkMode} onOpenReport={() => setIsDoctorReportOpen(true)} />
                 </motion.div>
-              ) : activeTab === 'news' ? (
+              ) : activeTab === 'pharmacies' ? (
                 <motion.div
-                  key="news"
+                  key="pharmacies"
                   initial={{ opacity: 0, scale: 0.98 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.98 }}
-                  className="space-y-8"
                 >
-                  <section className="glass-panel rounded-[32px] md:rounded-[40px] p-6 md:p-8 xl:p-10">
-                    <div className="flex items-center justify-between mb-8">
-                       <h2 className="text-[22px] md:text-[28px] font-black tracking-tight text-zinc-900 dark:text-white uppercase">{t('news') || 'Yangiliklar'}</h2>
-                       {news.length > 3 && (
-                          <button onClick={() => setShowAllNewsModal(true)} className="px-5 py-2.5 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-400 font-bold text-xs uppercase tracking-widest transition-colors flex items-center gap-2 border border-cyan-500/20">
-                             {t('allNewsTitle')} <ChevronRight className="w-4 h-4" />
-                          </button>
-                       )}
-                    </div>
-                    {news.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center py-20 text-center">
-                         <Activity className="w-16 h-16 text-zinc-300 dark:text-zinc-600 mb-4" />
-                         <p className="text-zinc-500 font-bold text-lg">{t('noNews')}</p>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 md:gap-8 items-start">
-                        {news.slice(0, 3).map((item) => (
-                          <div
-                             key={item.id}
-                             onClick={() => setSelectedNews(item)}
-                             className="bg-white/50 dark:bg-white/5 cursor-pointer rounded-[30px] md:rounded-[40px] border border-white/60 dark:border-white/10 overflow-hidden group hover:border-cyan-500/50 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:shadow-[0_16px_40px_rgba(6,182,212,0.15)] flex flex-col items-start text-left h-full shadow-lg dark:shadow-none backdrop-blur-xl"
-                          >
-                             {item.imageUrl ? (
-                                <img src={item.imageUrl} alt="News" className="w-full h-48 md:h-56 object-cover opacity-90 group-hover:opacity-100 transition-all duration-500 group-hover:scale-105" />
-                             ) : (
-                                <div className="w-full h-48 md:h-56 bg-zinc-100 dark:bg-black/20 flex items-center justify-center overflow-hidden border-b border-black/5 dark:border-white/5">
-                                   <div className="absolute inset-0 bg-gradient-to-br from-blue-500/10 to-cyan-500/10 group-hover:scale-110 transition-transform duration-500"></div>
-                                   <Activity className="w-10 h-10 text-cyan-500/40 relative z-10 group-hover:scale-110 transition-transform duration-500" />
-                                </div>
-                             )}
-                             <div className="p-6 md:p-8 relative w-full flex-1 flex flex-col">
-                               <div className="mb-4 inline-block">
-                                  <span className="px-3 py-1.5 rounded-full bg-cyan-100 dark:bg-cyan-900/30 text-cyan-700 dark:text-cyan-400 text-[10px] font-black uppercase tracking-widest border border-cyan-200 dark:border-cyan-500/20 shadow-sm">{categoryLabel(item.category)}</span>
-                               </div>
-                               <h4 className="text-[18px] md:text-[22px] font-black text-zinc-900 dark:text-white mb-3 line-clamp-2 leading-tight group-hover:text-cyan-600 dark:group-hover:text-cyan-400 transition-colors tracking-tight">{item.title[language as keyof any] || item.title.uz}</h4>
-                               <p className="text-[14px] text-zinc-600 dark:text-zinc-400 line-clamp-3 mb-6 font-medium leading-relaxed flex-1">{item.content[language as keyof any] || item.content.uz}</p>
-                               <div className="mt-auto flex items-center justify-between w-full pt-6 border-t border-black/5 dark:border-white/5">
-                                 <span className="text-[12px] text-zinc-500 dark:text-zinc-500 font-bold flex items-center gap-2 uppercase tracking-widest"><Calendar className="w-4 h-4 text-cyan-500/70" />{longDate(item.createdAt, language)}</span>
-                                 <div className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-white/5 flex items-center justify-center group-hover:bg-cyan-500/20 transition-colors">
-                                   <ChevronRight className="w-4 h-4 text-zinc-500 dark:text-zinc-400 group-hover:text-cyan-500 transition-colors" />
-                                 </div>
-                               </div>
-                             </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
+                  <Pharmacies language={language} t={t as any} myMeds={meds.filter(m => m.status === 'active').map(m => m.customName)} searchRequest={pharmacySearch} />
                 </motion.div>
               ) : activeTab === 'games' ? (
                 <motion.div
@@ -1231,7 +1051,7 @@ export default function Dashboard() {
                   exit={{ opacity: 0, y: -20 }}
                   className="space-y-8"
                 >
-                  <section className="glass-panel rounded-[32px] md:rounded-[40px] p-6 md:p-8 xl:p-10 min-h-[600px] flex flex-col">
+                  <section className="glass-panel rounded-[32px] md:rounded-[40px] p-6 md:p-8 xl:p-10 flex flex-col">
                     <div className="flex flex-col sm:flex-row items-center justify-between gap-6 mb-8 md:mb-10 text-center sm:text-left">
                       <div>
                         <h2 className="text-[22px] md:text-[28px] font-black tracking-tight text-zinc-900 dark:text-white uppercase">{t('games' as any)}</h2>
@@ -1247,7 +1067,7 @@ export default function Dashboard() {
                     </div>
 
                     {activeGame === 'none' ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 flex-1">
+                      <div className="grid grid-cols-1 gap-8 flex-1 max-w-xl w-full mx-auto">
                         <div
                           onClick={() => setActiveGame('flappy')}
                           className="glass-panel rounded-[32px] p-8 border border-white/20 hover:border-blue-500/50 cursor-pointer group transition-all duration-500 hover:shadow-2xl hover:shadow-blue-500/10 flex flex-col items-center justify-center text-center relative overflow-hidden"
@@ -1261,25 +1081,15 @@ export default function Dashboard() {
                           <span className="px-8 py-3 bg-blue-600 text-white rounded-full font-black text-sm uppercase tracking-widest shadow-lg shadow-blue-500/30 group-hover:bg-blue-500 transition-colors">{t('playNow' as any)}</span>
                         </div>
 
-                        <div
-                          onClick={() => setActiveGame('clicker')}
-                          className="glass-panel rounded-[32px] p-8 border border-white/20 hover:border-yellow-500/50 cursor-pointer group transition-all duration-500 hover:shadow-2xl hover:shadow-yellow-500/10 flex flex-col items-center justify-center text-center relative overflow-hidden"
-                        >
-                          <div className="absolute inset-0 bg-yellow-500/5 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-                          <div className="w-20 h-20 bg-yellow-500/10 rounded-[24px] flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
-                            <MousePointer2 className="w-10 h-10 text-yellow-500" strokeWidth={2.5} />
-                          </div>
-                          <h3 className="text-2xl font-black text-zinc-900 dark:text-white mb-3 uppercase tracking-tighter">{t('hCoinClicker' as any)}</h3>
-                          <p className="text-zinc-500 dark:text-blue-100/60 font-medium mb-8">{t('clickerDesc' as any)}</p>
-                          <span className="px-8 py-3 bg-yellow-600 text-white rounded-full font-black text-sm uppercase tracking-widest shadow-lg shadow-yellow-500/30 group-hover:bg-yellow-500 transition-colors">{t('playNow' as any)}</span>
-                        </div>
                       </div>
-                    ) : activeGame === 'flappy' ? (
-                      <FlyingCapsuleGame onBack={() => setActiveGame('none')} onEarn={earnFromGame} earnedToday={gameEarnedToday} limit={GAME_DAILY_LIMIT} t={t} />
                     ) : (
-                      <CoinTapGame onBack={() => setActiveGame('none')} onEarn={earnFromGame} earnedToday={gameEarnedToday} limit={GAME_DAILY_LIMIT} t={t} />
+                      <FlyingCapsuleGame onBack={() => setActiveGame('none')} onEarn={earnFromGame} earnedToday={gameEarnedToday} limit={GAME_DAILY_LIMIT} t={t} />
                     )}
                   </section>
+
+                  <div id="shop" className="scroll-mt-24">
+                    <Shop t={t} language={language} balance={stats.hCoins} redemptions={me?.redemptions || []} onRedeem={handleRedeem} />
+                  </div>
                 </motion.div>
               ) : activeTab === 'tasks' ? (
                 <motion.div
@@ -1324,16 +1134,6 @@ export default function Dashboard() {
                       return { passed: r.passed, reward: r.reward };
                     }}
                   />
-                </motion.div>
-              ) : activeTab === 'shop' ? (
-                <motion.div
-                  key="shop"
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  className="space-y-8"
-                >
-                  <Shop t={t} language={language} balance={stats.hCoins} redemptions={me?.redemptions || []} onRedeem={handleRedeem} />
                 </motion.div>
               ) : (
                 <motion.div
@@ -1458,51 +1258,23 @@ export default function Dashboard() {
                </div>
             </div>
 
-            {activeTab === 'ai' && news && news.length > 0 ? (
-              <div
-                 onClick={() => setSelectedNews(news[0])}
-                 className="glass-panel rounded-[32px] md:rounded-[40px] flex flex-col overflow-hidden relative border-white/60 dark:border-white/10 cursor-pointer group hover:border-cyan-500/50 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:shadow-[0_16px_40px_rgba(6,182,212,0.15)] bg-white/50 dark:bg-white/5 backdrop-blur-xl"
+            {activeTab === 'ai' ? (
+              <button
+                 onClick={() => setActiveTab('pharmacies')}
+                 className="glass-panel rounded-[32px] md:rounded-[40px] flex flex-col overflow-hidden relative text-left border-white/60 dark:border-white/10 group hover:border-cyan-500/50 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:shadow-[0_16px_40px_rgba(6,182,212,0.15)] bg-white/50 dark:bg-white/5 backdrop-blur-xl"
               >
-                {news[0].imageUrl ? (
-                  <div className="relative w-full h-48 md:h-56 overflow-hidden">
-                    <img src={news[0].imageUrl} alt="News" className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105" />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent opacity-60"></div>
-                    <div className="absolute top-4 right-4">
-                       <span className="px-3 py-1.5 rounded-full bg-cyan-500 text-white text-[10px] font-black uppercase tracking-widest shadow-lg shadow-cyan-500/30 backdrop-blur-md">
-                         {categoryLabel(news[0].category)}
-                       </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative w-full h-48 md:h-56 bg-zinc-100 dark:bg-black/20 flex items-center justify-center overflow-hidden border-b border-black/5 dark:border-white/5">
-                    <div className="absolute inset-0 bg-gradient-to-br from-blue-500/10 to-cyan-500/10 group-hover:scale-110 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"></div>
-                    <Activity className="w-12 h-12 text-cyan-500/40 relative z-10 group-hover:scale-110 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]" />
-                    <div className="absolute top-4 right-4 z-20">
-                       <span className="px-3 py-1.5 rounded-full bg-cyan-500 text-white text-[10px] font-black uppercase tracking-widest shadow-lg shadow-cyan-500/30 backdrop-blur-md">
-                         {categoryLabel(news[0].category)}
-                       </span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="p-6 md:p-8 flex flex-col relative z-10">
-                  <h3 className="text-[18px] md:text-[22px] font-extrabold text-zinc-900 dark:text-white mb-3 line-clamp-2 leading-tight group-hover:text-cyan-600 dark:group-hover:text-cyan-400 transition-colors tracking-tight">
-                    {news[0].title[language as keyof any] || news[0].title.uz}
-                  </h3>
-                  <p className="text-[14px] text-zinc-600 dark:text-zinc-400 line-clamp-3 mb-6 font-medium leading-relaxed">
-                    {news[0].content[language as keyof any] || news[0].content.uz}
-                  </p>
-                  <div className="mt-auto flex items-center justify-between pt-5 border-t border-black/5 dark:border-white/10">
-                    <span className="text-[11px] md:text-[12px] text-zinc-500 dark:text-zinc-400 font-bold flex items-center gap-2 uppercase tracking-widest">
-                      <Calendar className="w-4 h-4 md:w-5 md:h-5 text-cyan-500/70" />
-                      {new Date(news[0].createdAt).toLocaleDateString(locale)}
-                    </span>
-                    <div className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-white/10 flex items-center justify-center group-hover:bg-cyan-500/20 transition-colors">
-                      <ChevronRight className="w-4 h-4 text-zinc-500 dark:text-zinc-400 group-hover:text-cyan-500 transition-colors" />
-                    </div>
-                  </div>
+                <div className="relative w-full h-40 md:h-48 bg-gradient-to-br from-blue-600 to-cyan-400 flex items-center justify-center overflow-hidden">
+                  <div className="absolute inset-0 opacity-20 [background-image:radial-gradient(circle_at_1px_1px,white_1px,transparent_0)] [background-size:18px_18px]"></div>
+                  <MapPin className="w-14 h-14 text-white drop-shadow-lg relative z-10 group-hover:scale-110 group-hover:-translate-y-1 transition-transform duration-500" />
                 </div>
-              </div>
+                <div className="p-6 md:p-8 flex flex-col relative z-10">
+                  <h3 className="text-[18px] md:text-[22px] font-extrabold text-zinc-900 dark:text-white mb-2 leading-tight tracking-tight group-hover:text-cyan-600 dark:group-hover:text-cyan-400 transition-colors">{t('pharmacyPromoTitle' as any)}</h3>
+                  <p className="text-[14px] text-zinc-600 dark:text-zinc-400 mb-5 font-medium leading-relaxed">{t('pharmacyPromoText' as any)}</p>
+                  <span className="self-start px-5 py-2.5 rounded-full bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-bold text-xs uppercase tracking-widest flex items-center gap-2 border border-cyan-500/20 group-hover:bg-cyan-500/20 transition-colors">
+                    {t('openMap' as any)} <ChevronRight className="w-4 h-4" />
+                  </span>
+                </div>
+              </button>
             ) : (
             <div className="hidden lg:flex glass-panel rounded-[32px] md:rounded-[40px] h-[500px] md:h-[600px] flex-col overflow-hidden relative border-white/60 dark:border-white/10">
                <div className="absolute top-0 left-0 w-64 h-64 bg-gradient-to-br from-blue-500 to-cyan-400 rounded-full blur-[60px] opacity-10 dark:opacity-20 pointer-events-none"></div>
@@ -1568,23 +1340,7 @@ export default function Dashboard() {
             </div>
             )}
 
-            {/* Educational card — this used to show a fabricated first-person
-                "patient testimonial" plus a fake "4.2k patients joined today"
-                stat, styled as real social proof. Neither was real data, so
-                it's now a plain educational message. */}
-            <div className="glass-panel-dark rounded-[40px] p-8 text-zinc-900 dark:text-white border border-white/60 dark:border-white/20 shadow-xl overflow-hidden relative group">
-               <div className="absolute -right-10 -top-10 w-40 h-40 bg-cyan-400 rounded-full blur-[60px] opacity-10 group-hover:opacity-20 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"></div>
-               <div className="flex items-center gap-4 mb-6 relative z-10">
-                  <div className="w-12 h-12 bg-gradient-to-br from-cyan-400/20 to-blue-500/20 rounded-2xl flex items-center justify-center border border-cyan-400/30 shadow-inner">
-                    <Droplets className="w-6 h-6 text-cyan-600 dark:text-cyan-400" strokeWidth={2.5}/>
-                  </div>
-                  <h4 className="font-extrabold text-[20px] text-zinc-900 dark:text-white">{t('fluidAdherence')}</h4>
-               </div>
-               <p className="text-[16px] text-zinc-700 dark:text-white/80 leading-relaxed relative z-10 font-medium">{t('fluidDesc')}</p>
-               <div className="mt-8 flex items-center gap-4 relative z-10">
-                 <span className="text-[13px] font-bold text-cyan-600 dark:text-cyan-400 uppercase tracking-wider">{t('joinedBy')}</span>
-               </div>
-            </div>
+            <RefillCard meds={meds} t={t} onFind={findMedicineInPharmacies} />
           </div>
 
         </div>
@@ -1686,87 +1442,6 @@ export default function Dashboard() {
               </button>
             </motion.div>
           </div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {showAllNewsModal && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              className="absolute inset-0 bg-black/60 backdrop-blur-md"
-              onClick={() => setShowAllNewsModal(false)}
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="relative w-full max-w-[1200px] h-[90vh] bg-white dark:bg-[#12151C] rounded-[32px] md:rounded-[40px] shadow-2xl border border-white/60 dark:border-white/10 overflow-hidden flex flex-col"
-            >
-              <div className="p-6 md:p-10 border-b border-black/5 dark:border-white/5 flex items-center justify-between sticky top-0 bg-white/50 dark:bg-[#12151C]/50 backdrop-blur-xl z-20 shrink-0">
-                <h2 className="text-[24px] md:text-[32px] font-black text-zinc-900 dark:text-white uppercase tracking-tight">{t('allNewsTitle')}</h2>
-                <button onClick={() => setShowAllNewsModal(false)} className="p-3 md:p-4 bg-white/60 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 rounded-full transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-sm border border-white/60 dark:border-white/10 group">
-                   <ChevronLeft className="w-6 h-6 text-zinc-500 font-bold group-hover:scale-110 group-hover:-translate-x-1 transition-transform dark:text-zinc-400" />
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto p-6 md:p-10 custom-scrollbar" data-lenis-prevent>
-                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 md:gap-8 items-start">
-                    {news.map((item) => (
-                        <div
-                           key={item.id}
-                           onClick={() => {
-                               setShowAllNewsModal(false);
-                               setSelectedNews(item);
-                           }}
-                           className="bg-white/50 dark:bg-white/5 cursor-pointer rounded-[30px] md:rounded-[40px] border border-white/60 dark:border-white/10 overflow-hidden group hover:border-cyan-500/50 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:shadow-[0_16px_40px_rgba(6,182,212,0.15)] flex flex-col items-start text-left h-full shadow-lg dark:shadow-none backdrop-blur-xl"
-                        >
-                       {item.imageUrl ? (
-                          <img src={item.imageUrl} alt="News" className="w-full h-48 md:h-56 object-cover opacity-90 group-hover:opacity-100 transition-all duration-500 group-hover:scale-105" />
-                       ) : (
-                          <div className="w-full h-48 md:h-56 bg-zinc-100 dark:bg-black/20 flex items-center justify-center overflow-hidden border-b border-black/5 dark:border-white/5">
-                             <div className="absolute inset-0 bg-gradient-to-br from-blue-500/10 to-cyan-500/10 group-hover:scale-110 transition-transform duration-500"></div>
-                             <Activity className="w-10 h-10 text-cyan-500/40 relative z-10 group-hover:scale-110 transition-transform duration-500" />
-                          </div>
-                       )}
-                       <div className="p-6 md:p-8 relative w-full flex-1 flex flex-col">
-                         <div className="mb-4 inline-block">
-                            <span className="px-3 py-1.5 rounded-full bg-cyan-100 dark:bg-cyan-900/30 text-cyan-700 dark:text-cyan-400 text-[10px] font-black uppercase tracking-widest border border-cyan-200 dark:border-cyan-500/20 shadow-sm">{categoryLabel(item.category)}</span>
-                         </div>
-                         <h4 className="text-[18px] md:text-[22px] font-black text-zinc-900 dark:text-white mb-3 line-clamp-2 leading-tight group-hover:text-cyan-600 dark:group-hover:text-cyan-400 transition-colors tracking-tight">{item.title[language as keyof any] || item.title.uz}</h4>
-                         <p className="text-[14px] text-zinc-600 dark:text-zinc-400 line-clamp-3 mb-6 font-medium leading-relaxed flex-1">{item.content[language as keyof any] || item.content.uz}</p>
-                         <div className="mt-auto flex items-center justify-between w-full pt-6 border-t border-black/5 dark:border-white/5">
-                           <span className="text-[12px] text-zinc-500 dark:text-zinc-500 font-bold flex items-center gap-2 uppercase tracking-widest"><Calendar className="w-4 h-4 text-cyan-500/70" />{longDate(item.createdAt, language)}</span>
-                           <div className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-white/5 flex items-center justify-center group-hover:bg-cyan-500/20 transition-colors">
-                             <ChevronRight className="w-4 h-4 text-zinc-500 dark:text-zinc-400 group-hover:text-cyan-500 transition-colors" />
-                           </div>
-                         </div>
-                       </div>
-                    </div>
-                  ))}
-                 </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {selectedNews && (
-          <NewsReader
-            item={selectedNews}
-            allNews={news}
-            language={language}
-            t={t}
-            categoryLabel={categoryLabel}
-            quiz={validQuiz(selectedNews)}
-            quizAnswers={quizAnswers}
-            setQuizAnswers={setQuizAnswers}
-            quizSubmitted={quizSubmitted}
-            quizResult={showQuizResult}
-            onSubmitQuiz={handleQuizSubmit}
-            onOpen={setSelectedNews}
-            onClose={closeNews}
-          />
         )}
       </AnimatePresence>
 
@@ -1896,6 +1571,10 @@ export default function Dashboard() {
         </Suspense>
       )}
 
+      {isDoctorReportOpen && (
+        <DoctorReport user={userData} meds={meds} reports={me?.reports || []} t={t as any} language={language} onClose={() => setIsDoctorReportOpen(false)} />
+      )}
+
       {/* Mobile "More" sheet for the tabs that don't fit in the bottom bar */}
       <AnimatePresence>
         {isMoreMenuOpen && (
@@ -1909,9 +1588,8 @@ export default function Dashboard() {
               className="lg:hidden fixed bottom-[96px] right-3 z-50 w-56 bg-white dark:bg-[#1C1F26] border border-black/5 dark:border-white/10 rounded-3xl shadow-2xl p-2"
             >
               {[
-                { id: 'news', icon: Bell, label: t('news') },
+                { id: 'pharmacies', icon: MapPin, label: t('pharmacies' as any) },
                 { id: 'insights', icon: TrendingUp, label: t('insights') },
-                { id: 'games', icon: Gamepad2, label: t('games' as any) },
               ].map(item => {
                 const Icon = item.icon;
                 return (
@@ -1937,11 +1615,11 @@ export default function Dashboard() {
           { id: 'tasks', icon: MapIcon, label: t('tasks' as any) },
           { id: 'videos', icon: Video, label: t('videoLessons' as any) },
           { id: 'ai', icon: MessageSquare, label: 'AI' },
-          { id: 'shop', icon: Trophy, label: t('shop' as any) },
+          { id: 'games', icon: Gamepad2, label: t('games' as any) },
           { id: 'more', icon: ChevronDown, label: t('moreTabs' as any) },
         ].map((tab) => {
           const Icon = tab.icon;
-          const isMoreTab = ['news', 'insights', 'games'].includes(activeTab);
+          const isMoreTab = ['pharmacies', 'insights'].includes(activeTab);
           const isActive = tab.id === 'more' ? (isMoreTab || isMoreMenuOpen) : activeTab === tab.id;
           return (
             <button

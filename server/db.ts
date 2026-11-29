@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const DATA_DIR = process.env.BIGUS_DATA_DIR || path.join(import.meta.dirname, 'data');
+export const DATA_DIR = process.env.BIGUS_DATA_DIR || path.join(import.meta.dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 export const DB_PATH = path.join(DATA_DIR, 'bigus.db');
 
@@ -137,7 +137,47 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS pharmacies (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  address TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  hours TEXT NOT NULL DEFAULT '',        -- e.g. "08:00–22:00"
+  is_24h INTEGER NOT NULL DEFAULT 0,
+  description TEXT NOT NULL DEFAULT '',
+  lat REAL NOT NULL,
+  lng REAL NOT NULL,
+  photo_url TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS pharmacy_drugs (
+  id TEXT PRIMARY KEY,
+  pharmacy_id TEXT NOT NULL REFERENCES pharmacies(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  form TEXT NOT NULL DEFAULT '',         -- dosage / pack, e.g. "500 mg, 20 tabletka"
+  price INTEGER,                         -- so'm; NULL = not given
+  in_stock INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pdrugs_pharmacy ON pharmacy_drugs(pharmacy_id);
 `);
+
+// Columns added after the first release — add them to older databases.
+function addColumn(table: string, column: string, def: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as any[];
+  if (!cols.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+}
+addColumn('pharmacies', 'gallery', "TEXT NOT NULL DEFAULT '[]'");   // extra photos (JSON array of urls)
+addColumn('pharmacies', 'source', "TEXT NOT NULL DEFAULT ''");      // '' = added by staff, 'apteka.uz', 'osm'
+addColumn('pharmacies', 'source_url', "TEXT NOT NULL DEFAULT ''");
+addColumn('pharmacies', 'external_id', 'TEXT');                     // id in the source, for re-imports
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_pharm_external ON pharmacies(external_id) WHERE external_id IS NOT NULL');
+addColumn('pharmacy_drugs', 'source', "TEXT NOT NULL DEFAULT ''");      // '' = entered by staff, 'gopharm' = chain's own website
+addColumn('pharmacy_drugs', 'source_url', "TEXT NOT NULL DEFAULT ''");
+addColumn('pharmacy_drugs', 'image_url', "TEXT NOT NULL DEFAULT ''");   // package photo (/uploads/...)
 
 export const newId = () => crypto.randomUUID();
 export const now = () => Date.now();
@@ -232,6 +272,43 @@ export function newsToApi(r: any) {
     category: r.category || 'general',
     quiz: json(r.quiz, []),
     createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export function pharmacyToApi(r: any) {
+  return {
+    id: r.id,
+    name: r.name,
+    address: r.address || '',
+    phone: r.phone || '',
+    hours: r.hours || '',
+    is24h: !!r.is_24h,
+    description: r.description || '',
+    lat: r.lat,
+    lng: r.lng,
+    photoUrl: r.photo_url || '',
+    gallery: json<string[]>(r.gallery, []),
+    source: r.source || '',
+    sourceUrl: r.source_url || '',
+    drugCount: r.drug_count ?? undefined,
+    inStockCount: r.in_stock_count ?? undefined,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at || r.created_at,
+  };
+}
+
+export function drugToApi(r: any) {
+  return {
+    id: r.id,
+    pharmacyId: r.pharmacy_id,
+    name: r.name,
+    form: r.form || '',
+    price: r.price ?? null,
+    inStock: !!r.in_stock,
+    source: r.source || '',
+    sourceUrl: r.source_url || '',
+    imageUrl: r.image_url || '',
     updatedAt: r.updated_at,
   };
 }
