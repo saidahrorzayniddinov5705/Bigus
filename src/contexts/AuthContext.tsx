@@ -24,6 +24,7 @@ interface AuthContextType {
   applyMe: (patch: Partial<MeData>) => void;
   registerPatient: (data: any) => Promise<string>;
   loginAdmin: (email: string, password: string) => Promise<boolean>;
+  demoLogin: (kind: 'patient' | 'staff') => Promise<void>;
   logout: () => Promise<void>;
   logoutStaff: () => Promise<void>;
 }
@@ -97,6 +98,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  // Demo site only: the server signs the visitor in (a personal copy of the demo patient, or the demo doctor).
+  const demoLogin = async (kind: 'patient' | 'staff') => {
+    if (kind === 'patient') {
+      const r = await api<{ token: string }>('/api/demo/patient', { body: {}, as: 'patient' });
+      tokens.set('patient', r.token);
+      await refreshMe();
+    } else {
+      const r = await api<{ token: string; staff: any }>('/api/demo/staff', { body: {}, as: 'staff' });
+      tokens.set('staff', r.token);
+      setStaff(r.staff);
+    }
+  };
+
   const logout = async () => {
     try { await api('/api/auth/logout', { body: {}, as: 'patient' }); } catch { /* ignore */ }
     tokens.set('patient', null);
@@ -113,7 +127,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const currentUser = userData ? { uid: userData.uid } : null;
 
   return (
-    <AuthContext.Provider value={{ currentUser, userData, me, staff, loading, refreshMe, applyMe, registerPatient, loginAdmin, logout, logoutStaff }}>
+    <AuthContext.Provider value={{ currentUser, userData, me, staff, loading, refreshMe, applyMe, registerPatient, loginAdmin, demoLogin, logout, logoutStaff }}>
       {!loading && children}
     </AuthContext.Provider>
   );

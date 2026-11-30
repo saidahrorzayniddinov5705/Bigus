@@ -14,9 +14,15 @@ import { startTelegram, telegramConfigured, getBotUsername, linkCodeFor, notifyP
 import { pillsPerDay, dayIndexFor, takenOn, computeAdherence, computeAdherenceInRange, computeStreak, todaySummary, localDateStr } from '../src/lib/adherence.ts';
 import { SHOP_ITEMS, REWARD_LIMITS } from '../src/lib/shop.ts';
 import { normText as norm } from '../src/lib/search.ts';
+import { DEMO_ADMIN, DEMO_DOCTOR, DEMO_PATIENT, DEMO_COPY_HOURS } from './demo-config.ts';
+
+// Public demo site (server/demo.ts sets this): one-click sign-in for judges, and
+// actions that would spoil the demo for the next visitor are switched off.
+const DEMO = process.env.BIGUS_DEMO === '1';
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 'loopback'); // nginx on the same machine passes the visitor's IP
 app.use(express.json({ limit: '1mb' }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -38,6 +44,7 @@ const wrap = (fn: (req: express.Request, res: express.Response) => any) =>
       });
   };
 
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); // Telegram HTML
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v).getTime());
 const isTime = (v: any) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
@@ -89,6 +96,18 @@ function rewardsToday(patientId: string) {
   return { games: get('game').amount, walkGifts: get('walk-gift').count, walkDone: get('walk-complete').count > 0 };
 }
 
+// ---- simple per-IP rate limits (stop scripts from creating thousands of accounts or AI calls) ----
+const hits = new Map<string, number[]>();
+function limit(req: express.Request, bucket: string, max: number, windowMs: number) {
+  const key = bucket + ':' + (req.ip || '?'), t = now();
+  const list = (hits.get(key) || []).filter(x => t - x < windowMs);
+  if (list.length >= max) throw new HttpError(429, 'too-many');
+  list.push(t);
+  hits.set(key, list);
+}
+setInterval(() => { const t = now(); for (const [k, v] of hits) if (!v.some(x => t - x < 3600_000)) hits.delete(k); }, 600_000);
+
+const staffToApi = (s: any) => ({ id: s.id, email: s.email, name: s.name, role: s.role, createdAt: s.created_at });
 const getPatient = (id: string) => db.prepare('SELECT * FROM patients WHERE id = ?').get(id) as any;
 
 // =====================================================================
@@ -97,13 +116,17 @@ const getPatient = (id: string) => db.prepare('SELECT * FROM patients WHERE id =
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
 // Uploaded pharmacy photos (admin uploads them, everyone may view them).
-const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+// The demo site shows the real pharmacy photos: BIGUS_UPLOAD_DIR points it at the clinic's folder.
+const UPLOAD_DIR = process.env.BIGUS_UPLOAD_DIR || path.join(DATA_DIR, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', index: false, dotfiles: 'deny' }));
 app.use('/uploads', (_req, res) => { res.status(404).end(); });
 
 const yandexKey = () => getSetting('yandex_maps_key') || process.env.YANDEX_MAPS_KEY || '';
-app.get('/api/config', wrap(() => ({ yandexMapsKey: yandexKey() })));
+app.get('/api/config', wrap(() => ({
+  yandexMapsKey: yandexKey(),
+  demo: DEMO ? { doctorEmail: DEMO_ADMIN.email, doctorPassword: DEMO_ADMIN.password, patient: { ...DEMO_PATIENT } } : null,
+})));
 
 // ---- pharmacies (public: patients browse them on the map) ----
 const PHARMACY_LIST_SQL = `SELECT p.*, (SELECT COUNT(*) FROM pharmacy_drugs d WHERE d.pharmacy_id = p.id) AS drug_count,
@@ -154,10 +177,17 @@ app.post('/api/auth/patient', wrap((req) => {
   if (!/^\d{6}$/.test(pin)) throw bad('invalid-pin');
   if (new Date(birthDate) > new Date()) throw bad('invalid-profile');
 
+  limit(req, 'patient-login', 60, 15 * 60_000);
   const ih = identityHash(firstName, lastName, fatherName, birthDate);
   let p = db.prepare('SELECT * FROM patients WHERE identity_hash = ?').get(ih) as any;
 
+  // Demo site: typing the demo patient's details also gives the visitor a personal copy.
+  if (DEMO && p && p.id === demoBase()?.id) {
+    if (pin !== DEMO_PATIENT.pin) throw new HttpError(401, 'wrong-pin');
+    return demoPatientSession(req);
+  }
   if (!p) {
+    limit(req, 'register', 20, 3600_000);
     const id = newId();
     db.prepare(`INSERT INTO patients(id, last_name, first_name, father_name, birth_date, identity_hash, pin_hash, telegram_username, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, lastName, firstName, fatherName, birthDate, ih, hashSecret(pin), telegramUsername, now());
@@ -179,6 +209,53 @@ app.post('/api/auth/patient', wrap((req) => {
   }
   return { token: createSession('patient', p.id), user: patientToApi(p) };
 }));
+
+// ---- demo site: personal copy of the demo patient, one-click doctor sign-in ----
+const demoBase = () => db.prepare('SELECT * FROM patients WHERE identity_hash = ?')
+  .get(identityHash(DEMO_PATIENT.firstName, DEMO_PATIENT.lastName, DEMO_PATIENT.fatherName, DEMO_PATIENT.birthDate)) as any;
+
+function insertRow(table: string, row: Record<string, any>) {
+  const keys = Object.keys(row);
+  db.prepare(`INSERT INTO ${table}(${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...keys.map(k => row[k]));
+}
+
+function demoPatientSession(req: express.Request) {
+  limit(req, 'demo', 60, 3600_000);
+  const base = demoBase();
+  if (!base) throw new HttpError(503, 'demo-missing');
+  const id = newId();
+  tx(() => {
+    insertRow('patients', { ...base, id, identity_hash: `demo-copy-${id}`, demo_copy: 1, telegram_chat_id: null, telegram_link_code: null,
+      failed_pin_count: 0, locked_until: 0, last_seen_at: now() });
+    const medMap = new Map<string, string>();
+    for (const m of db.prepare('SELECT * FROM medications WHERE patient_id = ?').all(base.id) as any[]) {
+      const mid = newId(); medMap.set(m.id, mid);
+      insertRow('medications', { ...m, id: mid, patient_id: id });
+    }
+    for (const r of db.prepare('SELECT * FROM reports WHERE patient_id = ?').all(base.id) as any[])
+      insertRow('reports', { ...r, id: newId(), patient_id: id, medication_id: r.medication_id ? medMap.get(r.medication_id) ?? null : null });
+    for (const r of db.prepare('SELECT * FROM redemptions WHERE patient_id = ?').all(base.id) as any[])
+      insertRow('redemptions', { ...r, id: newId(), patient_id: id });
+  });
+  return { token: createSession('patient', id), user: patientToApi(getPatient(id)) };
+}
+
+if (DEMO) {
+  app.post('/api/demo/patient', wrap((req) => demoPatientSession(req)));
+  app.post('/api/demo/staff', wrap((req) => {
+    limit(req, 'demo', 60, 3600_000);
+    const s = db.prepare('SELECT * FROM staff WHERE email = ?').get(DEMO_ADMIN.email) as any;
+    if (!s) throw new HttpError(503, 'demo-missing');
+    return { token: createSession('staff', s.id), staff: staffToApi(s) };
+  }));
+  // Visitors' copies are removed a few hours after their last visit (with their data).
+  const dropOldCopies = () => {
+    const old = db.prepare('SELECT id FROM patients WHERE demo_copy = 1 AND last_seen_at < ?').all(now() - DEMO_COPY_HOURS * 3600_000) as any[];
+    for (const p of old) tx(() => { destroySessionsFor('patient', p.id); db.prepare('DELETE FROM patients WHERE id = ?').run(p.id); });
+  };
+  dropOldCopies();
+  setInterval(dropOldCopies, 600_000);
+}
 
 app.post('/api/auth/logout', wrap((req) => {
   const h = req.headers.authorization || '';
@@ -312,7 +389,14 @@ app.post('/api/reports', requirePatient, wrap((req) => {
 
 // ---- AI (key stays on the server) with a simple per-patient rate limit ----
 const aiCalls = new Map<string, number[]>();
-function aiRateLimit(id: string) {
+// Per IP, per patient and for the whole server per day: protects the paid AI credit.
+let aiDay = '', aiToday = 0;
+function aiRateLimit(id: string, req: express.Request) {
+  limit(req, 'ai', 60, 3600_000);
+  const day = localDateStr();
+  if (day !== aiDay) { aiDay = day; aiToday = 0; }
+  if (aiToday >= Number(process.env.AI_DAILY_LIMIT || 500)) throw new HttpError(429, 'rate-limited');
+  aiToday++;
   const t = now();
   const list = (aiCalls.get(id) || []).filter(x => t - x < 3600_000);
   if (list.length >= 40) throw new HttpError(429, 'rate-limited');
@@ -326,7 +410,7 @@ app.post('/api/ai/chat', requirePatient, wrap(async (req) => {
   const message = str(req.body.message, 4000);
   if (!message) throw bad('empty');
   if (!aiConfigured) return { ok: false, reason: 'not-configured' };
-  aiRateLimit(req.patient.id);
+  aiRateLimit(req.patient.id, req);
   const history = (Array.isArray(req.body.history) ? req.body.history : [])
     .filter((h: any) => h && (h.role === 'user' || h.role === 'model') && typeof h.text === 'string');
   return chat(history, message, LANGS.includes(req.body.language) ? req.body.language : 'uz', patientContext(req.patient.id), { find_medicine: (i: any) => findMedicine(i?.name) });
@@ -334,17 +418,16 @@ app.post('/api/ai/chat', requirePatient, wrap(async (req) => {
 
 app.post('/api/ai/tip', requirePatient, wrap(async (req) => {
   if (!aiConfigured) return { tip: null };
-  aiRateLimit(req.patient.id);
+  aiRateLimit(req.patient.id, req);
   return { tip: await healthTip(medNamesOf(req.patient.id), LANGS.includes(req.body.language) ? req.body.language : 'uz') };
 }));
 
 // =====================================================================
 // Staff (doctor / admin)
 // =====================================================================
-const staffToApi = (s: any) => ({ id: s.id, email: s.email, name: s.name, role: s.role, createdAt: s.created_at });
-
 app.post('/api/auth/staff', wrap((req) => {
   const email = str(req.body.email, 200).toLowerCase(), password = typeof req.body.password === 'string' ? req.body.password : '';
+  limit(req, 'staff-login', 30, 15 * 60_000);
   const s = db.prepare('SELECT * FROM staff WHERE email = ?').get(email) as any;
   if (!s) { hashSecret('timing-equaliser'); throw new HttpError(401, 'wrong-credentials'); }
   if (s.locked_until > now()) throw new HttpError(429, 'locked');
@@ -361,6 +444,21 @@ app.post('/api/auth/staff', wrap((req) => {
 
 const A = express.Router();
 A.use(requireStaff);
+// Demo site: keep the shared demo data intact for the next judge. Pharmacies are blocked
+// because they are a copy of the real map (and their photos live in the real folder).
+if (DEMO) A.use((req, res, next) => {
+  const m = req.method, p = req.path;
+  const demoEmails = [DEMO_ADMIN.email, DEMO_DOCTOR.email];
+  const staffId = /^\/staff\/([^/]+)$/.exec(p)?.[1];
+  const target = staffId ? db.prepare('SELECT email FROM staff WHERE id = ?').get(staffId) as any : null;
+  const baseId = demoBase()?.id;
+  const blocked = m !== 'GET' && (
+    p === '/password' || p.startsWith('/settings')
+    || (m === 'DELETE' && target && demoEmails.includes(target.email))
+    || (baseId && (p === `/patients/${baseId}` && m === 'DELETE' || p === `/patients/${baseId}/reset-pin`)));
+  if (blocked) return res.status(403).json({ error: 'demo-readonly' });
+  next();
+});
 
 A.get('/me', wrap((req) => ({ staff: staffToApi(req.staff) })));
 
@@ -517,7 +615,7 @@ A.post('/patients/:id/medications', wrap((req) => {
     .run(id, p.id, m.name, m.dosage, m.frequencyKey, m.durationDays, m.startDate || localDateStr(),
       JSON.stringify(new Array(m.durationDays).fill(0)), m.totalPills || m.durationDays * ppd, JSON.stringify(m.scheduledTimes), m.instructions, now());
   audit(req.staff, 'assign-med', `${p.last_name} ${p.first_name}: ${m.name}`);
-  notifyPatient(p.id, `💊 <b>Yangi dori tayinlandi</b>: ${m.name}${m.dosage ? ` (${m.dosage})` : ''}\n🕒 ${m.scheduledTimes.join(', ')} — ${m.durationDays} kun`);
+  notifyPatient(p.id, `💊 <b>Yangi dori tayinlandi</b>: ${esc(m.name)}${m.dosage ? ` (${esc(m.dosage)})` : ''}\n🕒 ${m.scheduledTimes.join(', ')} — ${m.durationDays} kun`);
   return { med: medToApi(db.prepare('SELECT * FROM medications WHERE id = ?').get(id)) };
 }));
 
@@ -599,7 +697,7 @@ A.post('/reports/:id/review', wrap((req) => {
   db.prepare('UPDATE reports SET status = \'reviewed\', doctor_reply = ?, reviewed_at = ? WHERE id = ?').run(reply, now(), r.id);
   const rp = getPatient(r.patient_id);
   audit(req.staff, 'review-report', rp ? `${rp.last_name} ${rp.first_name}${reply ? ' (javob yozildi)' : ''}` : r.id);
-  if (reply) notifyPatient(r.patient_id, `👨‍⚕️ <b>Shifokor javobi</b>:\n${reply.replace(/</g, '&lt;')}`);
+  if (reply) notifyPatient(r.patient_id, `👨‍⚕️ <b>Shifokor javobi</b>:\n${esc(reply)}`);
   return { ok: true };
 }));
 

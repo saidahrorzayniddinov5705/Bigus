@@ -170,6 +170,7 @@ function addColumn(table: string, column: string, def: string) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as any[];
   if (!cols.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
 }
+addColumn('patients', 'demo_copy', 'INTEGER NOT NULL DEFAULT 0'); // demo site: a visitor's own copy of the demo patient
 addColumn('pharmacies', 'gallery', "TEXT NOT NULL DEFAULT '[]'");   // extra photos (JSON array of urls)
 addColumn('pharmacies', 'source', "TEXT NOT NULL DEFAULT ''");      // '' = added by staff, 'apteka.uz', 'osm'
 addColumn('pharmacies', 'source_url', "TEXT NOT NULL DEFAULT ''");

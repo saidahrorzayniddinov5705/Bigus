@@ -11,7 +11,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 
-const DEMO_DIR = path.join(import.meta.dirname, 'data-demo');
+const DEMO_DIR = process.env.DEMO_DATA_DIR || path.join(import.meta.dirname, 'data-demo');
 try {
   fs.rmSync(DEMO_DIR, { recursive: true, force: true });
 } catch {
@@ -40,8 +40,7 @@ const at = (day: Date, hhmm: string, jitterMin = 0) => {
 const L = (uz: string, ru: string, en: string, cyrl?: string) => ({ uz, ru, en, 'uz-cyrl': cyrl || uz });
 
 // ---------------- staff ----------------
-const ADMIN = { email: 'demo@bigus.uz', password: 'Demo2026' };
-const DOCTOR = { email: 'shifokor@bigus.uz', password: 'Shifokor2026' };
+const { DEMO_ADMIN: ADMIN, DEMO_DOCTOR: DOCTOR } = await import('./demo-config.ts');
 db.prepare("INSERT INTO staff(id, email, name, password_hash, role, created_at) VALUES (?, ?, ?, ?, 'admin', ?)")
   .run(newId(), ADMIN.email, 'Demo administrator', hashSecret(ADMIN.password), nowMs - 30 * DAY);
 const doctorId = newId();
@@ -79,7 +78,20 @@ const pharmacies: { name: string; address: string; phone: string; hours: string;
   { name: 'Demo Nur Farm — Yashnobod', address: 'Toshkent, Yashnobod tumani, Mahtumquli ko‘chasi', phone: '+998 71 200 00 09', hours: '08:00–20:00', lat: 41.3010, lng: 69.3290, photos: [7, 8], desc: '', n: 15 },
   { name: 'Demo Hayot Apteka — Uchtepa', address: 'Toshkent, Uchtepa tumani, Lutfiy ko‘chasi', phone: '+998 71 200 00 10', hours: '09:00–19:00', lat: 41.2950, lng: 69.1800, photos: [6, 4], desc: 'Mo‘ljal: Uchtepa bozori yonida.', n: 0 },
 ];
-pharmacies.forEach((p, i) => {
+// On the public demo server the real pharmacy map is copied in (pharmacies and their
+// medicines only — never patients): DEMO_PHARMACIES_FROM=<path to the clinic's bigus.db>.
+const REAL_PHARMACIES = process.env.DEMO_PHARMACIES_FROM || '';
+if (REAL_PHARMACIES) {
+  if (!fs.existsSync(REAL_PHARMACIES)) { console.error('DEMO_PHARMACIES_FROM topilmadi:', REAL_PHARMACIES); process.exit(1); }
+  const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as any[]).map(c => c.name).join(', ');
+  db.exec(`ATTACH DATABASE '${REAL_PHARMACIES.replace(/'/g, "''")}' AS realdb`);
+  db.exec(`INSERT INTO pharmacies(${cols('pharmacies')}) SELECT ${cols('pharmacies')} FROM realdb.pharmacies`);
+  db.exec(`INSERT INTO pharmacy_drugs(${cols('pharmacy_drugs')}) SELECT ${cols('pharmacy_drugs')} FROM realdb.pharmacy_drugs`);
+  db.exec('DETACH DATABASE realdb');
+  const realUploads = path.join(path.dirname(REAL_PHARMACIES), 'uploads');
+  if (fs.existsSync(realUploads)) fs.cpSync(realUploads, path.join(DEMO_DIR, 'uploads'), { recursive: true });
+}
+if (!REAL_PHARMACIES) pharmacies.forEach((p, i) => {
   const id = newId();
   const [main, ...rest] = p.photos.map(n => `/demo/pharmacies/p${n}.jpg`);
   db.prepare("INSERT INTO pharmacies(id, name, address, phone, hours, is_24h, description, lat, lng, photo_url, gallery, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo', ?, ?)")

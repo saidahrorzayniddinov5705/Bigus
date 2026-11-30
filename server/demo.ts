@@ -3,12 +3,14 @@
 import path from 'node:path';
 import fs from 'node:fs';
 
-const DEMO_DIR = path.join(import.meta.dirname, 'data-demo');
+const DEMO_DIR = process.env.DEMO_DATA_DIR || path.join(import.meta.dirname, 'data-demo');
 if (!fs.existsSync(path.join(DEMO_DIR, 'bigus.db'))) {
   console.error('Demo baza topilmadi. Avval: npm run demo:seed');
   process.exit(1);
 }
 process.env.BIGUS_DATA_DIR = DEMO_DIR;
+process.env.BIGUS_DEMO = '1';                          // one-click sign-in for judges, shared data protected
+process.env.REHEARSAL_PATIENTS = '';                    // rehearsal mode is for the real clinic database only
 process.env.PORT = process.env.DEMO_PORT || '4100';
 // The demo must not share the clinic's Telegram bot with the real server.
 process.env.TELEGRAM_BOT_TOKEN = '';

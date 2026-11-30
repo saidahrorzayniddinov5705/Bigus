@@ -51,6 +51,8 @@ export const ERRORS: Record<string, string> = {
   'invalid': "Ma'lumotlar to'liq emas.",
   'cannot-delete-self': "O'zingizni o'chira olmaysiz.",
   'not-pending': "Bu so'rov allaqachon ko'rib chiqilgan.",
+  'demo-readonly': "Demo rejimda bu amal o'chirilgan (boshqa hakamlar uchun ma'lumot saqlanib qolsin).",
+  'too-many': "Juda ko'p so'rov. Birozdan keyin qayta urinib ko'ring.",
   network: "Server bilan bog'lanib bo'lmadi. Server ishlayotganini tekshiring.",
 };
 export const errText = (e: any) => ERRORS[e?.code] || 'Xatolik yuz berdi.';

@@ -66,7 +66,7 @@ export default function RegistrationProfileModal({ isOpen, onClose }: { isOpen: 
       console.error(e);
       if (e?.message === 'wrong-pin') {
         setErrorMessage(t('wrongPinError' as any) as string);
-      } else if (e?.message === 'locked') {
+      } else if (e?.message === 'locked' || e?.code === 'too-many') {
         setErrorMessage(t('pinLocked' as any) as string);
       } else {
         setErrorMessage(t('errorOccurred' as any) as string);

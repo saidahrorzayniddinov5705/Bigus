@@ -3,9 +3,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { Logo } from './Logo';
 import { LoadingSpinner } from './LoadingSpinner';
+import { useDemoInfo } from '../lib/demo';
 
 export default function AdminLogin() {
-  const { staff, loginAdmin, loading } = useAuth();
+  const { staff, loginAdmin, demoLogin, loading } = useAuth();
+  const demo = useDemoInfo();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -61,6 +63,15 @@ export default function AdminLogin() {
           placeholder="Parol"
           className="w-full p-4 mb-4 bg-black/30 rounded-2xl border border-white/10 outline-none focus:ring-2 focus:ring-cyan-500 text-white placeholder-zinc-500"
         />
+        {demo && (
+          <div className="w-full mb-4 p-4 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-sm">
+            <p className="font-black text-cyan-300 mb-1">Demo versiya</p>
+            <p className="text-zinc-300 mb-3">Ma'lumotlar namunaviy. Test hisob: <b>{demo.doctorEmail}</b> / <b>{demo.doctorPassword}</b></p>
+            <button type="button" disabled={isLoggingIn}
+              onClick={async () => { setIsLoggingIn(true); setError(''); try { await demoLogin('staff'); navigate('/admin'); } catch { setError("Server bilan bog'lanib bo'lmadi."); } finally { setIsLoggingIn(false); } }}
+              className="w-full py-3 rounded-xl bg-cyan-500 text-black font-black disabled:opacity-50">Bir bosishda kirish</button>
+          </div>
+        )}
         {error && <div className="w-full mb-4 p-3 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm font-bold">{error}</div>}
 
         <button
